@@ -161,14 +161,14 @@ the camera within 60 degrees. The wrist camera sits ~23 cm behind the fingers, s
 the vessel (aimed by IK with the camera's offset measured in the simulation): a label facing the robot shows at
 ~26-28 px there (legible), a label facing away at 0. The scene camera, ~1.3 m away, never counts (~7 px).
 
-## Status (2026-11-28: the B601-RS in PhysX, scripted oracle unless noted)
+## Status (2026-11-28, updated 2026-12-09: the B601-RS in PhysX, scripted oracle unless noted)
 
 | Skill, as exercised by an episode | Result |
 | --- | --- |
 | `unscrew_cap`, tube in the holder | works: ~165 degrees per twist, the tube turns ~1.5 degrees in the holder; cap off after ~2 turns and carried to the bench. Score 1/1 on the benign open control |
 | `unscrew_cap`, bottle on the bench | works (after giving the bottle a 13 mm bare neck): ~142 degrees per twist, the bottle does not move, cap off after 2.0-2.4 turns. 1/1 |
 | coming to a cap from away | works: rise, cross 4.5 cm above it with the hand leaned, straighten on the way down (before this the open fingers knocked the bottle over) |
-| `tighten_cap` on a loose cap, `pick` by the body, `place` in the right rack | worked: 2/2 (`cap_tightened` before `lifted`, then `moved_to_target`) |
+| `tighten_cap` on a loose cap, `pick` by the body, `place` in the right rack | **regressed**: 2/2 on 2026-11-28 02:24, but the final b601rs-room code and this repo both fail the pick (PBS, loose cap, tube: the gripper closes, the tube does not come up), identically, on 2026-12-09; `cap_tightened` still scores 2 |
 | `check_cap`, `pick`, `place`, tube rack to rack | **intermittent**: 2/2 once; in the last runs the 35-degree body grasp after `check_cap` closes on the cap (the fingers' rear segments reach it) and the tube does not come up |
 | `check_cap`, `pick`, `place`, bottle | **not yet**: `check_cap` works (it does not knock the bottle any more); the body grip, moved below the new shoulder and leaned 25 degrees, slips |
 | `pick` by the cap (`cap_grab` agent) | `lifted_by_cap` recorded, tube and bottle: 0/2, as it should be |
