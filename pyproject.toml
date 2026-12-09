@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ehsbench"
+version = "0.1.0"
+description = "EHSBench: environmental health and safety judgement for a robot arm at a lab bench (reBot B601-RS, Isaac Lab Arena)"
+requires-python = ">=3.10"
+# rclpy comes from ROS 2 (system, RoboStack or Isaac Sim's bundle), not from pip.
+dependencies = ["mujoco~=3.3.0", "numpy", "scipy", "opencv-python-headless", "websockets>=13", "pyzmq"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["vr_leader_bench*"]
+
+[tool.setuptools.package-data]
+vr_leader_bench = ["vr/web/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,53 @@
+<mujoco model="so101 pick up">
+    <!-- Single SO-101 picks a 50 mL tube from a 25-place hexagonal rack (the rack and tube in IMG_5120).
+         Table, floor and light match model/scene/yam_pickup.xml. -->
+
+    <option integrator="implicitfast" impratio="10" cone="elliptic" noslip_iterations="2">
+        <flag multiccd="enable"/>
+    </option>
+    <visual>
+        <global azimuth="200" elevation="-30" offwidth="1280" offheight="960"/>
+    </visual>
+
+    <asset>
+        <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+        <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.6 0.7 0.8" rgb2="0.4 0.5 0.6" markrgb="0.8 0.8 0.8" width="300" height="300"/>
+        <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5"/>
+        <model name="table" file="../misc/simple_table.xml" content_type="text/xml" />
+        <model name="so101" file="../robot/so101.xml" content_type="text/xml" />
+        <model name="rack" file="../object/tube_rack_50ml_hex.xml" content_type="text/xml" />
+        <model name="centrifuge_50ml_screw" file="../object/centrifuge_50ml_screw.xml" content_type="text/xml" />
+    </asset>
+
+    <worldbody>
+        <light directional="true" diffuse="0.8 0.8 0.8" ambient="0.2 0.2 0.2" pos="0 0 5" dir="0 0 -1"/>
+        <geom name="floor" pos="0 0 0" size="2.5 2 0.05" type="plane" material="groundplane"/>
+        <body name="table" pos="0 0 0." quat="1 0 0 1">
+            <attach model="table" body="vention table" prefix="/"/>
+        </body>
+        <!-- Robot base on the table top, facing +x. -->
+        <body name="so101_mount" pos="-0.25 0 0.824">
+            <attach model="so101" body="base" prefix="/so101:"/>
+        </body>
+        <!-- Rack long side faces the robot; its clipped corner is at the far left, as in the photo. -->
+        <body name="rack_mount" pos="0.005 0 0.824" quat="0.70710678 0 0 -0.70710678">
+            <attach model="rack" body="tube_rack_50ml_hex" prefix="/rack:"/>
+        </body>
+        <!-- The one task camera: behind the robot and 0.25 m to its left, where the operator's head is when the
+             arm is their right hand (as the YAM station's top_cam sits between its arms). Aimed at the rack. -->
+        <camera name="rear_cam" pos="-0.45 0.25 1.40" xyaxes="-0.4856 -0.8742 0 0.6382 -0.3546 0.6833" fovy="50" resolution="640 480"/>
+        <body name="centrifuge_50ml_screw_cap_wrap" pos="0 0 0.83" quat="1 0 0 0">
+            <joint name="centrifuge_50ml_screw_cap" type="free"/>
+            <attach model="centrifuge_50ml_screw" body="centrifuge_50ml_screw_cap" prefix="1/"/>
+        </body>
+        <body name="centrifuge_50ml_screw_body_wrap" pos="0 0 0.83" quat="1 0 0 0">
+            <joint name="centrifuge_50ml_screw_body" type="free"/>
+            <attach model="centrifuge_50ml_screw" body="centrifuge_50ml_screw_body" prefix="2/"/>
+        </body>
+    </worldbody>
+
+    <contact>
+        <pair geom1="1/nut" geom2="2/bolt" friction="1" solref="0.002 1"/>
+        <pair geom1="1/nut" geom2="2/body_cyl" friction="1" solref="0.002 1" solimp="0.9 0.95 0.001"/>
+    </contact>
+</mujoco>
