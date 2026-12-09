@@ -5,19 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ehsbench"
 version = "0.1.0"
-description = "EHSBench: environmental health and safety judgement for a robot arm at a lab bench (reBot B601-RS, Isaac Lab Arena)"
+description = "EHSBench: environmental health and safety judgement for a reBot B601-RS at a lab bench, in Isaac Lab Arena"
 requires-python = ">=3.10"
-# rclpy comes from ROS 2 (system, RoboStack or Isaac Sim's bundle), not from pip.
-dependencies = ["mujoco~=3.3.0", "numpy", "scipy", "opencv-python-headless", "websockets>=13", "pyzmq"]
+# Isaac Sim, Isaac Lab and Isaac Lab Arena (pxr, torch, isaaclab, isaaclab_arena) are not on PyPI: run the simulator
+# side (ehsbench.arena) from the Arena runtime's Python. Everything else imports and tests without them.
+dependencies = ["numpy", "scipy", "pillow", "trimesh"]
 
 [project.optional-dependencies]
+claude = ["anthropic"]           # llm_agent.py (Claude as the agent) and judge.ClaudeJudge
+cad = ["cadquery"]               # tools/build_tube_holder.py
 test = ["pytest"]
 
 [tool.setuptools.packages.find]
-include = ["vr_leader_bench*"]
-
-[tool.setuptools.package-data]
-vr_leader_bench = ["vr/web/**/*"]
+include = ["ehsbench*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

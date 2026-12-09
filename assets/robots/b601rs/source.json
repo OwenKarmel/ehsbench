@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Pinned provenance for the reBot Arm B601-RS description archived here. b601rs_leader.xml is generated from mjcf/rs_arm.xml by tools/build_b601.py.",
+  "description": "Pinned provenance for the reBot Arm B601-RS description archived here. b601rs.xml (the model Isaac Lab converts to USD, and the kinematics in ehsbench/kinematics.py read) was generated from upstream mjcf/rs_arm.xml by vr-leader-bench's tools/build_b601.py (adds the pinch site, drops the wrist_rgb camera); rs_arm.xml, wrist_cameras.json and the generated VR leader model are not kept here.",
   "retrieved": "2026-11-23",
   "repository": "Seeed-Projects/reBot-DevArm",
   "commit": "6a1b7363e693d128616810350eef1457d8639edd",
@@ -301,18 +301,6 @@
       "path": "mjcf/licenses/Three-MIT.txt",
       "sha256": "7dddf7c5b8fd10ee654db8857d75d104b5557889aa5a91fc4ca545ea7c07062f",
       "source_path": "Rebot_Arm_description/RS/mjcf/licenses/Three-MIT.txt",
-      "transformation": "unchanged"
-    },
-    {
-      "path": "mjcf/rs_arm.xml",
-      "sha256": "ebf72e3603d03a3070528b9ff7c1bccd2d09969692413925f303742dda4a5e49",
-      "source_path": "Rebot_Arm_description/RS/mjcf/rs_arm.xml",
-      "transformation": "removed the hidden wrist-camera variants (d435i, gemini2, uvc32: group 4, zero alpha) with their geoms, materials and meshes, keeping the default visible D405 variant; every other line unchanged"
-    },
-    {
-      "path": "mjcf/wrist_cameras.json",
-      "sha256": "0a4992ad06be40312b5b9bb3dbb3ee1386bbadffc5f1ab896a0beeba80baf1a0",
-      "source_path": "Rebot_Arm_description/RS/mjcf/wrist_cameras.json",
       "transformation": "unchanged"
     },
     {

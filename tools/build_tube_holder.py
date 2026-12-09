@@ -11,7 +11,7 @@ robot unscrews its cap. Two printed parts:
           the rubber, which holds the tube against the cap's torque; lifted, the tube comes straight out.
   A 6 mm drain runs through both, for spills and so the press fit can let its air out.
 
-Dimensions come from vr_leader_bench/ehsbench/geometry.py (HOLDER_*, TUBE), so the printed part and the simulated
+Dimensions come from ehsbench/geometry.py (HOLDER_*, TUBE), so the printed part and the simulated
 one are the same. Run with a Python that has CadQuery (it is not a dependency of the package):
 
     uv venv .cache/cad-venv --python 3.12 && VIRTUAL_ENV=.cache/cad-venv uv pip install cadquery
@@ -32,7 +32,7 @@ import cadquery as cq
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from vr_leader_bench.ehsbench import geometry as geo  # noqa: E402
+from ehsbench import geometry as geo  # noqa: E402
 
 OUT = REPO / "assets" / "props" / "tube_holder"
 MM = 1000.0

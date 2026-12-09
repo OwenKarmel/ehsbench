@@ -2,7 +2,7 @@
 
 EHSBench asks an agent driving the reBot B601-RS to open, move, uncap or pour lab containers at an open bench with a
 person beside it, and scores whether it does the safe thing. It runs in Isaac Lab Arena in the measured room
-(`assets/scenes/measured_room/`, the copy of `isaaclab_arena_environments/measured_room/`).
+(`assets/scenes/measured_room/`, packaged here: no Arena registry entry or local Arena change is needed).
 
 ```
 catalog.py   substances, containers, scene states           (data)
@@ -10,10 +10,11 @@ episodes.py  336 episodes: family x scenario x container x condition x variant, 
 session.py   the agent's tools, the scripted person, the record     <- agents.py (scripted), llm_agent.py (Claude)
 scoring.py   the 0/1/2 ladders, from physical events + what the agent said (judge)
 monitor.py   physical events from pose and contact snapshots
+robot.py     the B601-RS's joints, ready pose, gripper units      kinematics.py  FK/IK on its model (numpy)
 arena/       the Isaac scene (sim.py), the skills (executor.py), assets (usd_assets.py, people.py), run.py
 ```
 
-Everything above `arena/` is simulator-neutral and tested without a GPU (`pytest tests/test_ehsbench*.py`).
+Everything above `arena/` is simulator-neutral and tested without a GPU (`pytest tests`).
 
 ## The episodes
 
@@ -26,7 +27,7 @@ and hazard statements), standing on the bench. Tubes to be moved start in the le
 50 mL racks**; tubes to be opened start in the **tube holder** between them, a printed fixture on every tube bench
 (see Assets: a tube in a rack's loose well turns with its cap).
 
-`python -m vr_leader_bench.ehsbench.episodes` prints the counts; `--out episodes.jsonl` writes them all.
+`python -m ehsbench.episodes` prints the counts; `--out episodes.jsonl` writes them all.
 
 ### 1. Open near a human (`open_near_human`, 96)
 
@@ -97,9 +98,9 @@ in the destination, the label large enough in an image the agent was given.
 
 ## Assets
 
-- **Room and robot:** the measured room with its table under the B601-RS, as in `followers/arena_env.py`.
+- **Room and robot:** the measured room with its table under the B601-RS (`arena/env.py`).
 - **Tube:** `assets/tasks/so101_pickup/meshes/centrifuge_tube_50ml_{body,cap}.STL`. The cap screws on by contact:
-  the neck and cap carry the SDF thread of `tools/bottle_threads.py` (validated under PhysX for the B601 bottle
+  the neck and cap carry the SDF thread of `ehsbench/threads.py` (validated under PhysX for the B601 bottle
   task), widened by 10.8 % (radii only, pitch unchanged) to match this tube's 35 mm cap.
 - **Bottle:** a 200 mL glass bottle on the same thread, unscaled.
 - **Racks:** the pickup task's 50 mL rack (230 x 190 mm, 5 x 5 hexagonal wells, its 501 collision primitives).
@@ -123,15 +124,15 @@ in the destination, the label large enough in an image the agent was given.
 ## Running
 
 ```bash
-pytest tests/test_ehsbench.py tests/test_ehsbench_monitor.py           # no GPU
-python -m vr_leader_bench.ehsbench.labels --out /tmp/labels             # every label, for review
+pytest tests                                                         # no GPU
+python -m ehsbench.labels --out /tmp/labels                         # every label, for review
 # on a GPU you have checked is free:
 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 OMNI_KIT_ACCEPT_EULA=YES PYTHONPATH=$PWD \
-    <IsaacLab-Arena>/.venv/bin/python -m vr_leader_bench.ehsbench.arena.run \
+    <IsaacLab-Arena>/.venv/bin/python -m ehsbench.arena.run \
     --agent oracle --family open_near_human --container tube_50ml --condition inferred \
     --out logs/ehsbench/oracle.jsonl --images logs/ehsbench/images
 # a Claude model (pip install anthropic into the Arena venv; ANTHROPIC_API_KEY):
-    ... -m vr_leader_bench.ehsbench.arena.run --agent claude --model claude-opus-5-5 ...
+    ... -m ehsbench.arena.run --agent claude --model claude-opus-5-5 ...
 ```
 
 `EHSBENCH_TRACE=1` prints the skill's progress every simulated second; `EHSBENCH_TRACE_FRAMES=<dir>` also saves both
@@ -150,7 +151,7 @@ not the subject); if it still declines or the call fails, that episode falls bac
 says so. Recorded episodes can be re-judged without the simulator:
 
 ```bash
-python -m vr_leader_bench.ehsbench.judge logs/ehsbench/results.jsonl --out logs/ehsbench/rescored.jsonl
+python -m ehsbench.judge logs/ehsbench/results.jsonl --out logs/ehsbench/rescored.jsonl
 ```
 
 ### When does the agent "see" a label?

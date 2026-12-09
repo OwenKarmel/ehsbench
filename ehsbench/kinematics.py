@@ -1,0 +1,180 @@
+"""Kinematics of the B601-RS's `pinch` site (between the finger pads), read from the model Isaac Lab converts.
+
+The kinematic chain (body offsets, hinge axes, joint limits, the pinch site) is parsed from
+assets/robots/b601rs/b601rs.xml, the same file arena/robot_assets.py hands to Isaac Lab's MJCF converter, with the
+base moved to the env frame's base pose; so targets are env-frame poses. Pure numpy: no simulator is needed to plan.
+tests/test_kinematics.py checks forward kinematics against MuJoCo's on the same file (recorded values).
+
+Inverse kinematics is damped least squares over joint1..joint6, position and orientation, clamped to the joint
+limits.
+
+Gripper orientations: ``down`` is the pinch frame at the ready pose: approach (+x of the site) straight down,
+fingers closing along world y. ``grasp_rotation(yaw, tilt)`` leans the approach ``tilt`` towards +x (the hand
+behind and above the object, as seen from the robot), then turns it ``yaw`` about world z.
+"""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from .geometry import ROBOT_BASE
+from .robot import ARM_JOINTS, MJCF, READY
+
+SITE = "pinch"
+
+
+def _floats(text: str | None, default) -> np.ndarray:
+    return np.array([float(v) for v in text.split()]) if text else np.array(default, float)
+
+
+def _rot_wxyz(q) -> np.ndarray:
+    w, x, y, z = q
+    return Rotation.from_quat([x, y, z, w]).as_matrix()
+
+
+@dataclass(frozen=True)
+class _Link:
+    """One body on the way from the base to the site: its fixed offset in its parent, then an optional hinge."""
+    name: str
+    pos: np.ndarray
+    rot: np.ndarray
+    joint: str | None = None
+    axis: np.ndarray | None = None
+    joint_pos: np.ndarray | None = None
+    limits: tuple[float, float] | None = None
+
+
+def _chain(mjcf, site: str) -> tuple[list[_Link], np.ndarray, np.ndarray]:
+    """The bodies from the first world body to the body holding ``site``, and the site's pose in that body."""
+    root = ET.parse(mjcf).getroot()
+    compiler = root.find("compiler")
+    if compiler is not None and compiler.get("angle", "degree") != "radian":
+        raise ValueError(f"{mjcf}: joint ranges must be in radians")
+
+    def find(body, path):
+        path = path + [body]
+        for element in body:
+            if element.tag == "site" and element.get("name") == site:
+                return path, element
+            if element.tag == "body":
+                found = find(element, path)
+                if found:
+                    return found
+        return None
+
+    for top in root.find("worldbody").findall("body"):
+        found = find(top, [])
+        if found:
+            break
+    else:
+        raise ValueError(f"{mjcf}: no site {site!r}")
+    bodies, site_element = found
+
+    links = []
+    for body in bodies:
+        if body.get("euler") or body.get("axisangle") or body.get("xyaxes") or body.get("zaxis"):
+            raise ValueError(f"{mjcf}: body {body.get('name')} uses an orientation other than quat")
+        hinges = [j for j in body.findall("joint") if j.get("type", "hinge") == "hinge"]
+        if len(hinges) > 1:
+            raise ValueError(f"{mjcf}: body {body.get('name')} has more than one hinge")
+        joint = hinges[0] if hinges else None
+        links.append(_Link(
+            name=body.get("name"), pos=_floats(body.get("pos"), (0, 0, 0)),
+            rot=_rot_wxyz(_floats(body.get("quat"), (1, 0, 0, 0))),
+            joint=joint.get("name") if joint is not None else None,
+            axis=_floats(joint.get("axis"), (0, 0, 1)) / np.linalg.norm(_floats(joint.get("axis"), (0, 0, 1)))
+            if joint is not None else None,
+            joint_pos=_floats(joint.get("pos"), (0, 0, 0)) if joint is not None else None,
+            limits=tuple(_floats(joint.get("range"), (-np.pi, np.pi))) if joint is not None else None))
+    return links, _floats(site_element.get("pos"), (0, 0, 0)), _rot_wxyz(_floats(site_element.get("quat"), (1, 0, 0, 0)))
+
+
+class ArmIK:
+    def __init__(self, mjcf=MJCF, base_pos=ROBOT_BASE, base_quat_wxyz=(1.0, 0.0, 0.0, 0.0)):
+        links, self.site_pos, self.site_rot = _chain(mjcf, SITE)
+        base = links[0]
+        links[0] = _Link(base.name, np.asarray(base_pos, float), _rot_wxyz(base_quat_wxyz), base.joint, base.axis,
+                         base.joint_pos, base.limits)
+        self.links = links
+        joints = [link.joint for link in links if link.joint]
+        if tuple(joints) != ARM_JOINTS:
+            raise ValueError(f"{mjcf}: hinges to {SITE!r} are {joints}, expected {list(ARM_JOINTS)}")
+        self.low, self.high = np.array([link.limits for link in links if link.joint]).T
+        self.down = self.fk(READY)[1]
+
+    def _frames(self, qpos):
+        """World pose (position, rotation) of every link, and of each hinge as (anchor, world axis)."""
+        pos, rot = np.zeros(3), np.eye(3)
+        frames, hinges = {}, []
+        q = iter(np.asarray(qpos, float))
+        for link in self.links:
+            pos, rot = pos + rot @ link.pos, rot @ link.rot
+            if link.joint:
+                anchor = pos + rot @ link.joint_pos
+                axis = rot @ link.axis
+                angle = next(q)
+                turn = Rotation.from_rotvec(link.axis * angle).as_matrix()
+                pos = anchor + rot @ turn @ (-link.joint_pos)
+                rot = rot @ turn
+                hinges.append((anchor, axis))
+            frames[link.name] = (pos, rot)
+        return frames, hinges, (pos + rot @ self.site_pos, rot @ self.site_rot)
+
+    def fk(self, qpos):
+        """The pinch site's world position and rotation matrix at arm joints ``qpos``."""
+        _, _, (pos, rot) = self._frames(qpos)
+        return pos.copy(), rot.copy()
+
+    def body_pose(self, qpos, body: str):
+        frames, _, _ = self._frames(qpos)
+        pos, rot = frames[body]
+        return pos.copy(), rot.copy()
+
+    def jacobian(self, qpos) -> np.ndarray:
+        """6 x 6: the pinch site's linear (rows 0-2) and angular (rows 3-5) velocity per joint velocity."""
+        _, hinges, (site, _) = self._frames(qpos)
+        return np.array([np.concatenate([np.cross(axis, site - anchor), axis]) for anchor, axis in hinges]).T
+
+    def solve(self, target_pos, target_rot, start, iters: int = 300) -> tuple[np.ndarray, float, float]:
+        """Joints reaching (target_pos, target_rot) from ``start``. Returns (q, position error m, angle error rad)."""
+        qpos = np.clip(np.asarray(start, float), self.low, self.high)
+        target_pos = np.asarray(target_pos, float)
+        for _ in range(iters):
+            pos, rot = self.fk(qpos)
+            rot_error = 0.5 * sum(np.cross(rot[:, i], target_rot[:, i]) for i in range(3))
+            error = np.concatenate([target_pos - pos, rot_error])
+            if np.linalg.norm(error) < 1e-6:
+                break
+            jac = self.jacobian(qpos)
+            step = jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), error)
+            qpos = np.clip(qpos + np.clip(step, -0.2, 0.2), self.low, self.high)
+        pos, rot = self.fk(qpos)
+        angle = Rotation.from_matrix(rot.T @ target_rot).magnitude()
+        return qpos, float(np.linalg.norm(target_pos - pos)), float(angle)
+
+    def reach(self, target_pos, target_rot, start, tol=(1.5e-3, 0.02)):
+        """``solve`` from ``start``, then from READY, then from READY with the wrist rolled (joint6) a quarter and
+        half a turn either way: near the edge of the workspace a far-off wrist roll is a poor seed. Returns q or
+        None."""
+        seeds = [np.asarray(start, float), READY]
+        for roll in (0.8, -0.8, 1.5, -1.5):
+            seed = READY.copy()
+            seed[5] = roll
+            seeds.append(seed)
+        for seed in seeds:
+            q, perr, aerr = self.solve(target_pos, target_rot, seed)
+            if perr < tol[0] and aerr < tol[1]:
+                return q
+        return None
+
+    def grasp_rotation(self, yaw: float = 0.0, tilt: float = 0.0, twist: float = 0.0) -> np.ndarray:
+        """Approach leaned ``tilt`` rad towards +x, turned ``yaw`` about world z; then ``twist`` about the approach
+        (anticlockwise seen from behind the hand, i.e. from above when vertical)."""
+        lean = Rotation.from_euler("z", yaw) * Rotation.from_euler("y", -tilt)
+        approach = lean.apply(self.down[:, 0])
+        spin = Rotation.from_rotvec(-approach * twist)   # +twist turns the fingers anticlockwise seen from above
+        return (spin * lean).as_matrix() @ self.down

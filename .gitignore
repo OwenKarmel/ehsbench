@@ -5,3 +5,6 @@ __pycache__/
 logs/
 MUJOCO_LOG.TXT
 *.etli
+
+# Tape-measured photos of the room the measured_room scene is built from (large, and of a private home).
+assets/scenes/measured_room/photos/
