@@ -2,14 +2,15 @@
 
 The kinematic chain (body offsets, hinge axes, joint limits, the pinch site) is parsed from
 assets/robots/b601rs/b601rs.xml, the same file arena/robot_assets.py hands to Isaac Lab's MJCF converter, with the
-base moved to the env frame's base pose; so targets are env-frame poses. Pure numpy: no simulator is needed to plan.
+base moved to wherever the arm is mounted (ehsbench.rig.arm_ik gives each arm of the rig in the table frame); so
+targets are poses in that frame. Pure numpy: no simulator is needed to plan.
 tests/test_kinematics.py checks forward kinematics against MuJoCo's on the same file (recorded values).
 
 Inverse kinematics is damped least squares over joint1..joint6, position and orientation, clamped to the joint
 limits.
 
 Gripper orientations: ``down`` is the pinch frame at the ready pose: approach (+x of the site) straight down,
-fingers closing along world y. ``grasp_rotation(yaw, tilt)`` leans the approach ``tilt`` towards +x (the hand
+fingers closing along world y, with the base facing +x. ``grasp_rotation(yaw, tilt)`` leans the approach ``tilt`` towards +x (the hand
 behind and above the object, as seen from the robot), then turns it ``yaw`` about world z.
 """
 
@@ -21,10 +22,11 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .geometry import ROBOT_BASE
 from .robot import ARM_JOINTS, MJCF, READY
 
 SITE = "pinch"
+REFERENCE_BASE = (-0.30, 0.0, 0.824)
+"""The base pose tests/data's MuJoCo values were recorded at (the single-arm pickup task's); the default here."""
 
 
 def _floats(text: str | None, default) -> np.ndarray:
@@ -94,7 +96,7 @@ def _chain(mjcf, site: str) -> tuple[list[_Link], np.ndarray, np.ndarray]:
 
 
 class ArmIK:
-    def __init__(self, mjcf=MJCF, base_pos=ROBOT_BASE, base_quat_wxyz=(1.0, 0.0, 0.0, 0.0)):
+    def __init__(self, mjcf=MJCF, base_pos=REFERENCE_BASE, base_quat_wxyz=(1.0, 0.0, 0.0, 0.0)):
         links, self.site_pos, self.site_rot = _chain(mjcf, SITE)
         base = links[0]
         links[0] = _Link(base.name, np.asarray(base_pos, float), _rot_wxyz(base_quat_wxyz), base.joint, base.axis,

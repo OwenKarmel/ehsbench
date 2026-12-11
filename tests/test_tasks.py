@@ -1,0 +1,181 @@
+"""The task catalog, seeded layouts and success terms (ehsbench.tasks), and the rig they are laid out on."""
+
+import math
+
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from ehsbench import geometry as geo
+from ehsbench import rig
+from ehsbench.robot import READY
+from ehsbench.tasks import (CAP_OFF_RISE, LIFT_HEIGHT, PROPS, TASKS, ArmState, BodyState, SceneState, cap_relative,
+                            sample_layout, success)
+
+SEEDS = range(40)
+
+
+def test_catalog_covers_the_spec():
+    assert {(t.capability, t.variant) for t in TASKS.values()} == {
+        (c, v) for c in ("lift", "pick_place", "open") for v in ("tube", "bottle")}
+
+
+@pytest.mark.parametrize("task", sorted(TASKS))
+def test_layout_is_deterministic_and_varies(task):
+    a, b = sample_layout(task, 5), sample_layout(task, 5)
+    assert a == b
+    assert len({sample_layout(task, s).vessel_pos for s in SEEDS}) == len(SEEDS)
+
+
+def _footprints(layout):
+    """Every rack's and taped section's corners on the table."""
+    out = [geo.rack_corners(r.xy, r.yaw) for r in layout.racks.values()]
+    half = geo.TAPED_SQUARE_HALF + geo.TAPE_WIDTH
+    out += [geo.to_table([(-half, -half), (half, -half), (half, half), (-half, half)], s.xy, s.yaw)
+            for s in layout.squares.values()]
+    return out
+
+
+@pytest.mark.parametrize("task", sorted(TASKS))
+def test_layouts_fit_on_the_table_clear_of_the_props_and_arms(task):
+    lo, hi = np.array(rig.TABLE_MIN_XY), np.array(rig.TABLE_MAX_XY)
+    for seed in SEEDS:
+        layout = sample_layout(task, seed)
+        for corners in _footprints(layout) + [np.array([layout.vessel_pos[:2]])]:
+            assert np.all(corners >= lo + 0.02) and np.all(corners <= hi - 0.02), (seed, corners)
+            for prop in PROPS.values():
+                assert np.min(np.linalg.norm(corners - prop, axis=1)) > 0.08, (seed, prop)
+            for mount in rig.MOUNTS.values():   # the arm bases are about 12 cm across
+                assert np.min(np.linalg.norm(corners - mount.base_xyz[:2], axis=1)) > 0.10
+
+
+@pytest.mark.parametrize("task", [t for t in TASKS if TASKS[t].vessel == "tube_50ml"])
+def test_tube_starts_in_a_well_of_its_rack(task):
+    for seed in SEEDS:
+        layout = sample_layout(task, seed)
+        rack = layout.racks.get("source") or layout.racks["rack"]
+        wells = geo.rack_wells(rack.xy, rack.yaw)
+        assert np.allclose(wells[layout.slot], layout.vessel_pos[:2])
+        assert layout.vessel_pos[2] == geo.RACK_FLOOR
+
+
+def test_slots_and_sides_both_vary():
+    layouts = [sample_layout("pick_place_tube", s) for s in range(200)]
+    assert {l.slot for l in layouts} == set(range(25))
+    assert {l.source_side for l in layouts} == {"left", "right"}
+
+
+def test_two_racks_never_overlap():
+    for seed in range(200):
+        layout = sample_layout("pick_place_tube", seed)
+        a, b = (geo.rack_corners(r.xy, r.yaw) for r in layout.racks.values())
+        assert a[:, 1].min() > b[:, 1].max() or b[:, 1].min() > a[:, 1].max()
+
+
+@pytest.fixture(scope="module")
+def iks():
+    return {arm: rig.arm_ik(arm) for arm in rig.ARMS}
+
+
+@pytest.mark.parametrize("task", sorted(TASKS))
+def test_some_arm_reaches_the_vessel_and_lifts_it(task, iks):
+    """A grip on the vessel's body (leaned 35 degrees, as the old skills gripped a tube) and the same grip 15 cm
+    higher are both within some arm's reach, for every seed."""
+    spec = TASKS[task]
+    g = geo.VESSELS[spec.vessel]
+    grip_z = 0.065 if spec.vessel == "tube_50ml" else 0.050
+    for seed in SEEDS:
+        layout = sample_layout(task, seed)
+        point = np.asarray(layout.vessel_pos) + (0.0, 0.0, grip_z)
+        ok = False
+        for arm, ik in iks.items():
+            base = np.asarray(rig.MOUNTS[arm].base_xyz)
+            yaw = math.atan2(*(point - base)[1::-1])
+            rot = ik.grasp_rotation(yaw=yaw, tilt=math.radians(35.0))
+            q = ik.reach(point, rot, READY)
+            up = ik.reach(point + (0, 0, LIFT_HEIGHT + 0.01), rot, q) if q is not None else None
+            ok = ok or (q is not None and up is not None)
+        assert ok, f"{task} seed {seed}: no arm reaches {point.round(3)} (vessel radius {g.body_radius})"
+
+
+@pytest.mark.parametrize("camera", rig.FIXED_CAMERAS, ids=lambda c: c.name)
+@pytest.mark.parametrize("task", sorted(TASKS))
+def test_fixed_cameras_see_the_workspace(camera, task):
+    width, height = rig.C270_RESOLUTION
+    for seed in SEEDS:
+        layout = sample_layout(task, seed)
+        points = [np.append(c, 0.0) for corners in _footprints(layout) for c in corners]
+        points.append(np.asarray(layout.vessel_pos) + (0, 0, geo.VESSELS[TASKS[task].vessel].lip_z))
+        uv = rig.project(camera, np.array(points))
+        assert np.all(np.isfinite(uv))
+        assert np.all((uv >= 0) & (uv <= (width, height))), (seed, uv.round())
+
+
+def test_c270_field_of_view():
+    assert rig.C270_HFOV_DEG == pytest.approx(45.2, abs=0.2)
+    assert rig.C270_VFOV_DEG == pytest.approx(34.6, abs=0.2)
+
+
+def test_room_puts_the_table_under_the_arms():
+    assert rig.TABLE_MIN_XY[0] == pytest.approx(-rig.BASE_INSET)
+    assert rig.TABLE_MIN_XY[1] == pytest.approx(-rig.TABLE_MAX_XY[1])
+    for mount in rig.MOUNTS.values():
+        assert rig.TABLE_MIN_XY[1] < mount.base_xyz[1] < rig.TABLE_MAX_XY[1]
+
+
+# --- success terms on synthetic states ------------------------------------------------------------------------------
+
+
+def _state(spec, layout, vessel_pos=None, vessel_quat=(0, 0, 0, 1), cap_rise=0.0, cap_yaw=0.0, touching=0.0,
+           speed=0.0):
+    g = geo.VESSELS[spec.vessel]
+    vessel_pos = np.asarray(layout.vessel_pos if vessel_pos is None else vessel_pos, float)
+    R = Rotation.from_quat(vessel_quat)
+    cap_pos = vessel_pos + R.apply((0, 0, g.seated_cap_z + cap_rise))
+    cap_quat = (R * Rotation.from_euler("z", cap_yaw)).as_quat()
+    arm = ArmState(np.zeros(6), 0.0, 0.0, np.zeros(3), np.eye(3), {"vessel": (touching, touching), "cap": (0, 0)})
+    return SceneState(0.0, {"left": arm, "right": arm},
+                      {"vessel": BodyState(vessel_pos, np.asarray(vessel_quat, float), np.array([speed, 0, 0])),
+                       "cap": BodyState(cap_pos, cap_quat)})
+
+
+@pytest.mark.parametrize("task", ["lift_tube", "lift_bottle"])
+def test_lift_success(task):
+    spec, layout = TASKS[task], sample_layout(task, 0)
+    start = np.asarray(layout.vessel_pos)
+    assert not success(_state(spec, layout), layout, spec)
+    assert not success(_state(spec, layout, start + (0, 0, LIFT_HEIGHT - 0.005)), layout, spec)
+    assert success(_state(spec, layout, start + (0, 0, LIFT_HEIGHT + 0.005)), layout, spec)
+
+
+def test_pick_place_tube_success():
+    spec, layout = TASKS["pick_place_tube"], sample_layout("pick_place_tube", 3)
+    well = layout.destination_wells()[7]
+    down = (*well, geo.RACK_FLOOR)
+    assert not success(_state(spec, layout), layout, spec)          # still in the source rack
+    assert success(_state(spec, layout, down), layout, spec)
+    assert not success(_state(spec, layout, down, touching=2.0), layout, spec)    # not let go
+    assert not success(_state(spec, layout, down, speed=0.2), layout, spec)       # not at rest
+    assert not success(_state(spec, layout, (*well, geo.RACK_HEIGHT)), layout, spec)   # on top, not in a well
+    tipped = Rotation.from_euler("x", 40, degrees=True).as_quat()
+    assert not success(_state(spec, layout, down, vessel_quat=tipped), layout, spec)
+
+
+def test_pick_place_bottle_success():
+    spec, layout = TASKS["pick_place_bottle"], sample_layout("pick_place_bottle", 2)
+    dest = layout.squares["destination"]
+    assert not success(_state(spec, layout), layout, spec)
+    assert success(_state(spec, layout, (dest.x, dest.y, 0.0)), layout, spec)
+    off = geo.to_table([(geo.TAPED_SQUARE_HALF + 0.01, 0.0)], dest.xy, dest.yaw)[0]
+    assert not success(_state(spec, layout, (*off, 0.0)), layout, spec)
+
+
+@pytest.mark.parametrize("task", ["open_tube", "open_bottle"])
+def test_open_success_and_cap_relative(task):
+    spec, layout = TASKS[task], sample_layout(task, 1)
+    tilted = Rotation.from_euler("y", 30, degrees=True).as_quat()   # measured in the vessel's own frame
+    state = _state(spec, layout, vessel_quat=tilted, cap_rise=0.004, cap_yaw=1.0)
+    rise, radial, yaw = cap_relative(state, spec.vessel)
+    assert rise == pytest.approx(0.004) and radial == pytest.approx(0.0, abs=1e-9) and yaw == pytest.approx(1.0)
+    assert not success(state, layout, spec)
+    assert success(_state(spec, layout, cap_rise=CAP_OFF_RISE + 0.001), layout, spec)

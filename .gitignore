@@ -8,3 +8,7 @@ MUJOCO_LOG.TXT
 
 # Tape-measured photos of the room the measured_room scene is built from (large, and of a private home).
 assets/scenes/measured_room/photos/
+
+archive/
+# The spec PDF is a non-public document: keep it out of the repository.
+EHSBench Environment Spec*.pdf

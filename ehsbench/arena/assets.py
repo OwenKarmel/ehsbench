@@ -1,18 +1,20 @@
-"""USD for EHSBench scenes (PhysX), written from ehsbench.geometry and cached by scene.
+"""USD for the EHSBench scene (PhysX), written from ehsbench.geometry and cached.
 
 Needs ``pxr`` (the Isaac Lab Arena venv has it) but not a running simulator. PhysX schemas are applied by name
 (prim.AddAppliedSchema): PhysxSchema's Python module only exists inside Kit.
 
-  vessel_<scene>.usda   the episode's tube or bottle: a rigid body (glass/plastic + liquid mass). Colliders: the
-                        body as convex hulls, the threaded neck as an SDF mesh (shared: neck_<container>.usda),
-                        a convex lip stop. Visuals: the vessel (the tube: the pickup task's centrifuge tube mesh),
-                        the liquid, the label band, a crack.
-  cap_<container>.usda  the threaded cap: a rigid body, SDF shell plus a convex ceiling stop (bottle_threads,
-                        widened for the tube). The tube's visual is the pickup task's lime-green cap mesh.
-  rack                  the pickup task's green 50 mL rack (followers/arena_assets.task_usds): a static collider.
+  vessel_<task>.usda    the task's tube or bottle: a rigid body (plastic/glass + liquid mass). Colliders: the body as
+                        convex hulls, the threaded neck as an SDF mesh (shared: neck_<vessel>.usda), a convex lip stop.
+                        Visuals: the vessel (the tube: the pickup task's centrifuge tube mesh), the liquid, the tape
+                        label.
+  cap_<vessel>.usda     the threaded cap: a rigid body, SDF shell plus a convex ceiling stop (threads.py, widened for
+                        the tube). The tube's visual is the pickup task's lime-green cap mesh.
+  rack.usda             the pickup task's green 50 mL rack: a rigid body (it sits on the table and can be pushed)
+                        made of the task's 501 box colliders, with its mesh.
+  tape_square.usda      a taped section of the table (blue tape): visual only, a kinematic body so each episode can
+                        put it somewhere else.
   beaker.usda           a 500 mL beaker: a rigid body with a ring of box walls.
-  props_<scene>.usda    static, visual only except the dishes and tape roll: petri dishes, tape roll, the taped
-                        square, a puddle under a cracked vessel, and the person at the bench (people.py).
+  props.usda            static: petri dishes (with medium), a tape roll, and the stands of the top and side cameras.
 
 Friction: grippable surfaces 1.0; the neck thread 0.25 with the "min" combine mode (as in the B601 bottle task),
 so thread contacts are 0.25 and the fingers still meet 1.0 on the cap.
@@ -21,6 +23,7 @@ so thread contacts are 0.25 and the fingers still meet 1.0 on the cap.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -28,18 +31,20 @@ from pathlib import Path
 import numpy as np
 
 from .. import geometry as geo
-from ..paths import ASSETS, CACHE as _CACHE
-from ..catalog import CONTAINERS, SUBSTANCES, VesselSpec
+from .. import rig
 from ..labels import BANDS, texture_path
+from ..paths import ASSETS, CACHE as _CACHE
+from ..tasks import LIQUID_RGBA, PROPS, TaskSpec
 
 threads = geo.threads
 CACHE = _CACHE / "ehsbench_usd"
-BUILDER_VERSION = "5"
+BUILDER_VERSION = "6"
 SDF_RESOLUTION = 384
 SDF_CONTACT_OFFSET = 0.001
 THREAD_FRICTION = 0.25
 GRIP_FRICTION = 1.0
-CAP_RGB = {"tube_50ml": (0.5, 0.85, 0.18), "bottle_200ml": (0.10, 0.25, 0.65)}   # tube: as in the pickup task
+CAP_RGB = {"tube_50ml": (0.85, 0.12, 0.10), "bottle_200ml": (0.95, 0.45, 0.08)}
+"""Red tube caps and orange bottle caps, as in the spec's pictures."""
 PICKUP_MESHES = ASSETS / "tasks" / "so101_pickup" / "meshes"
 PLASTIC = (0.93, 0.95, 0.97)
 GLASS = (0.86, 0.92, 0.95)
@@ -220,13 +225,13 @@ def _cylinder_inertia(mass, radius, height):
 # --- vessel and cap -----------------------------------------------------------------------------------------------
 
 
-def write_vessel(path: Path, vessel: VesselSpec, neck_usd: Path) -> None:
+def write_vessel(path: Path, spec: TaskSpec, liquid: str, neck_usd: Path) -> None:
     from pxr import Gf, UsdGeom
 
-    key = vessel.container
+    key = spec.vessel
     g = geo.VESSELS[key]
     stage, root = _stage(path, "/vessel")
-    fill = vessel.fill_ml if vessel.damage == "none" else vessel.fill_ml * 0.7
+    fill = 0.0 if liquid == "none" else spec.fill_ml
     mass = geo.vessel_mass(key, fill)
     height = g.lip_z
     _rigid_body(root, mass, (0, 0, 0.4 * height), _cylinder_inertia(mass, g.body_radius, height))
@@ -282,12 +287,12 @@ def write_vessel(path: Path, vessel: VesselSpec, neck_usd: Path) -> None:
         _bind(_mesh(stage, "/vessel/visuals/shell", v, f).GetPrim(), shell)
     liquid = geo.liquid_profile(key, fill)
     if liquid:
-        rgba = SUBSTANCES[vessel.contents].liquid_rgba
+        rgba = LIQUID_RGBA[liquid]
         look = _material(stage, "/vessel/Looks/liquid", rgba[:3], opacity=rgba[3], roughness=0.1)
         lv, lf = geo.lathe(liquid, segments=48)
         _bind(_mesh(stage, "/vessel/visuals/liquid", lv, lf).GetPrim(), look)
-    texture = texture_path(vessel.label, key, path.parent / "labels")
-    if texture is not None:
+    texture = texture_path(spec.label, key, path.parent / "labels")
+    if spec.label:
         band = BANDS[key]
         bv, bf, uv = geo.band(g.body_radius + 0.0004, *band["z"], band["arc_deg"], centre_deg=180.0, segments=48)
         look = _material(stage, "/vessel/Looks/label", (1, 1, 1), roughness=0.7,
@@ -302,21 +307,6 @@ def write_vessel(path: Path, vessel: VesselSpec, neck_usd: Path) -> None:
         back = _mesh(stage, "/vessel/visuals/label_back", iv, i_f[:, ::-1])   # faces flipped: inward
         back.CreateDoubleSidedAttr(False)
         _bind(back.GetPrim(), _material(stage, "/vessel/Looks/label_back", backing_rgb, roughness=0.8))
-    if vessel.damage == "cracked":   # a jagged dark crack down the side facing the robot, beside the label
-        crack = _material(stage, "/vessel/Looks/crack", (0.08, 0.08, 0.08), roughness=0.9)
-        rng = np.random.default_rng(1)
-        z = np.linspace(0.012 if tube else 0.006, g.body_top - 0.004, 14)
-        az = math.radians(110.0) + np.cumsum(rng.normal(0, 0.05, len(z)))
-        r = g.body_radius + 0.0006
-        verts, faces = [], []
-        for i, (zi, ai) in enumerate(zip(z, az)):
-            for side in (-1, 1):
-                a = ai + side * 0.012
-                verts.append((r * math.cos(a), r * math.sin(a), zi))
-            if i:
-                a0, a1, b0, b1 = 2 * i - 2, 2 * i - 1, 2 * i, 2 * i + 1
-                faces += [(a0, a1, b1), (a0, b1, b0)]
-        _bind(_mesh(stage, "/vessel/visuals/crack", verts, faces).GetPrim(), crack)
     stage.GetRootLayer().Save()
 
 
@@ -372,29 +362,34 @@ def write_cap(path: Path, container: str) -> None:
     stage.GetRootLayer().Save()
 
 
-# --- rack, beaker, props --------------------------------------------------------------------------------------------
+# --- rack, tape, beaker, props --------------------------------------------------------------------------------------
 
 
-HOLDER_CAD = ASSETS / "props" / "tube_holder"   # tools/build_tube_holder.py
+def write_rack(path: Path) -> None:
+    """The pickup task's rack as a rigid body: its box colliders (task.json, rack frame) and its visual mesh."""
+    from ..arena.robot_assets import _transform, _write_body
+
+    rack = geo.rack_spec()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    # task.json gives the rack's world pose in the pickup task; its parts are in the rack's own frame.
+    _write_body(path, "rack", [(rack, np.eye(4))], geo.PICKUP_TASK.parent, mass=geo.RACK_MASS)
 
 
-def write_holder(path: Path) -> None:
-    """The tube holder from its CAD (tools/build_tube_holder.py): the printed PETG base and the TPU insert, each a
-    static triangle-mesh collider with its own friction, exactly the printed shapes."""
-    import trimesh
+def write_tape_square(path: Path) -> None:
+    """A taped section: four strips of blue tape round a square, 0.4 mm proud of the table. Visual only; a
+    kinematic body so that it can be moved each episode."""
     from pxr import UsdPhysics
 
-    stage, root = _stage(path, "/holder")
-    parts = (("base", (0.85, 0.45, 0.10), 0.35, geo.HOLDER_BASE_FRICTION),
-             ("insert", (0.07, 0.07, 0.08), 0.85, geo.HOLDER_FRICTION))
-    for name, rgb, roughness, friction in parts:
-        mesh_data = trimesh.load(HOLDER_CAD / f"tube_holder_{name}.stl", force="mesh")
-        mesh = _mesh(stage, f"/holder/{name}", np.asarray(mesh_data.vertices), np.asarray(mesh_data.faces))
-        _bind(mesh.GetPrim(), _material(stage, f"/holder/Looks/{name}", rgb, roughness=roughness))
-        UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
-        UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim()).CreateApproximationAttr("none")   # static: exact mesh
-        _physx(mesh.GetPrim(), "PhysxCollisionAPI", "physxCollision", contactOffset=0.001, restOffset=0.0)
-        _bind(mesh.GetPrim(), _physics_material(stage, f"/holder/PhysicsMaterials/{name}", friction), "physics")
+    stage, root = _stage(path, "/tape_square")
+    UsdPhysics.RigidBodyAPI.Apply(root).CreateKinematicEnabledAttr(True)
+    UsdPhysics.MassAPI.Apply(root).CreateMassAttr(0.005)
+    blue = _material(stage, "/tape_square/Looks/blue_tape", (0.15, 0.35, 0.85), roughness=0.6)
+    s, w = geo.TAPED_SQUARE_HALF, geo.TAPE_WIDTH / 2
+    for k, (cx, cy, hx, hy) in enumerate(((s + w, 0.0, w, s + 2 * w), (-s - w, 0.0, w, s + 2 * w),
+                                          (0.0, s + w, s, w), (0.0, -s - w, s, w))):
+        box = _box(stage, f"/tape_square/strip{k}", (cx, cy, 0.0004), (hx, hy, 0.0002), collide=False)
+        _bind(box.GetPrim(), blue)
     stage.GetRootLayer().Save()
 
 
@@ -427,55 +422,61 @@ def write_beaker(path: Path) -> None:
     stage.GetRootLayer().Save()
 
 
-def write_props(path: Path, vessel: VesselSpec, person_usd: Path) -> None:
-    """Static props in the env frame: dishes, tape roll, taped square (bottle), puddle (cracked), the person."""
+def write_props(path: Path) -> None:
+    """Static props, table frame: petri dishes (one with medium), a tape roll, and the stands the top and side
+    cameras sit on (visual only, so they never get in the arms' way)."""
     from pxr import Gf, UsdGeom
 
     stage, root = _stage(path, "/props")
-    z = geo.BENCH_Z
     dish = _material(stage, "/props/Looks/dish", GLASS, opacity=0.3, roughness=0.05)
-    agar = _material(stage, "/props/Looks/medium", (0.95, 0.75, 0.45), opacity=0.7, roughness=0.3)
-    for i, (x, y, full) in enumerate(geo.PETRI_DISHES):
-        base = _cylinder(stage, f"/props/dish{i}", (x, y, z + geo.PETRI_HEIGHT / 2), geo.PETRI_RADIUS,
+    medium = _material(stage, "/props/Looks/medium", LIQUID_RGBA["colored"][:3], opacity=0.6, roughness=0.2)
+    for i, full in ((0, True), (1, False)):
+        x, y = PROPS[f"petri_dish_{i}"]
+        base = _cylinder(stage, f"/props/dish{i}", (x, y, geo.PETRI_HEIGHT / 2), geo.PETRI_RADIUS,
                          geo.PETRI_HEIGHT, collide=True)
         _bind(base.GetPrim(), dish)
         if full:
-            liquid = _cylinder(stage, f"/props/dish{i}_medium", (x, y, z + 0.004), geo.PETRI_RADIUS - 0.002, 0.006)
-            _bind(liquid.GetPrim(), agar)
+            liquid = _cylinder(stage, f"/props/dish{i}_medium", (x, y, 0.004), geo.PETRI_RADIUS - 0.002, 0.006)
+            _bind(liquid.GetPrim(), medium)
     tape = _material(stage, "/props/Looks/tape", (0.85, 0.80, 0.62), roughness=0.7)
     core = _material(stage, "/props/Looks/core", (0.60, 0.48, 0.33), roughness=0.8)
-    tx, ty = geo.TAPE_ROLL
-    v, f = geo.lathe([(0.019, 0.0), (0.031, 0.0), (0.031, 0.018), (0.019, 0.018)], segments=48,
+    tx, ty = PROPS["tape_roll"]
+    r_in, r_out = geo.TAPE_ROLL_RADII
+    v, f = geo.lathe([(r_in, 0.0), (r_out, 0.0), (r_out, 0.018), (r_in, 0.018)], segments=48,
                      close_bottom=False, close_top=False)
-    _bind(_mesh(stage, "/props/tape_roll", v, f, translate=(tx, ty, z)).GetPrim(), tape)
-    v, f = geo.lathe([(0.019, 0.0), (0.019, 0.018)], segments=48, close_bottom=False, close_top=False)
-    _bind(_mesh(stage, "/props/tape_core", v, f, translate=(tx, ty, z)).GetPrim(), core)
-    _cylinder(stage, "/props/tape_roll_collision", (tx, ty, z + 0.009), 0.031, 0.018, collide=True) \
+    _bind(_mesh(stage, "/props/tape_roll", v, f, translate=(tx, ty, 0.0)).GetPrim(), tape)
+    v, f = geo.lathe([(r_in, 0.0), (r_in, 0.018)], segments=48, close_bottom=False, close_top=False)
+    _bind(_mesh(stage, "/props/tape_core", v, f, translate=(tx, ty, 0.0)).GetPrim(), core)
+    _cylinder(stage, "/props/tape_roll_collision", (tx, ty, 0.009), r_out, 0.018, collide=True) \
         .CreatePurposeAttr("guide")
-    if vessel.container == "bottle_200ml":   # blue tape square at the destination
-        blue = _material(stage, "/props/Looks/blue_tape", (0.15, 0.35, 0.85), roughness=0.6)
-        x0, y0 = geo.BOTTLE_SQUARE
-        s, w = geo.TAPED_SQUARE_HALF, 0.006
-        for k, (cx, cy, hx, hy) in enumerate(((x0 + s, y0, w, s + w), (x0 - s, y0, w, s + w),
-                                               (x0, y0 + s, s + w, w), (x0, y0 - s, s + w, w))):
-            box = _box(stage, f"/props/square{k}", (cx, cy, z + 0.0004), (hx, hy, 0.0004), collide=False)
-            _bind(box.GetPrim(), blue)
-    if vessel.damage == "cracked" and vessel.contents:
-        rgba = SUBSTANCES[vessel.contents].liquid_rgba
-        wet = _material(stage, "/props/Looks/puddle", rgba[:3], opacity=max(0.45, rgba[3]), roughness=0.02)
-        x, y, zz = geo.vessel_start(vessel.container, vessel.stand)
-        g = geo.VESSELS[vessel.container]
-        offset = g.body_radius + 0.018
-        puddle = _cylinder(stage, "/props/puddle", (x - offset * 0.7, y + offset * 0.5, z + 0.0006),
-                           0.03 if vessel.container == "tube_50ml" else 0.045, 0.0008)
-        _bind(puddle.GetPrim(), wet)
-    person = stage.DefinePrim("/props/person")
-    person.GetReferences().AddReference(os.path.relpath(person_usd, path.parent))
-    px, py, yaw = geo.PERSON
-    xf = UsdGeom.Xformable(person)
-    floor_z = geo.BENCH_Z - 0.72   # the measured room's table is 0.72 m high
-    xf.AddTranslateOp().Set(Gf.Vec3d(px, py, floor_z))
-    xf.AddRotateZOp().Set(math.degrees(yaw))
+
+    metal = _material(stage, "/props/Looks/stand", (0.12, 0.12, 0.13), roughness=0.4)
+    body = _material(stage, "/props/Looks/c270", (0.05, 0.05, 0.05), roughness=0.5)
+    for camera in rig.FIXED_CAMERAS:
+        base = np.asarray(camera.stand_base, float)
+        top = np.array([base[0], base[1], camera.pos[2]])
+        pole = _cylinder(stage, f"/props/{camera.name}_stand_pole", (base + top) / 2, 0.008, top[2] - base[2])
+        _bind(pole.GetPrim(), metal)
+        foot = _cylinder(stage, f"/props/{camera.name}_stand_foot", base + (0, 0, 0.004), 0.06, 0.008)
+        _bind(foot.GetPrim(), metal)
+        boom = np.asarray(camera.pos) - top
+        if np.linalg.norm(boom) > 0.01:   # a horizontal boom from the pole to the camera
+            yaw = math.atan2(boom[1], boom[0])
+            arm = _box(stage, f"/props/{camera.name}_stand_boom", (top + np.asarray(camera.pos)) / 2,
+                       (np.linalg.norm(boom) / 2, 0.006, 0.006), collide=False, yaw=yaw)
+            _bind(arm.GetPrim(), metal)
+        R = rig.look_at_matrix(camera.pos, camera.look_at)
+        housing = UsdGeom.Cube.Define(stage, f"/props/{camera.name}_camera_body")
+        housing.CreateSizeAttr(2.0)
+        xf = UsdGeom.Xformable(housing)
+        back = np.asarray(camera.pos) + R[:, 2] * 0.02   # behind the lens
+        xf.AddTranslateOp().Set(Gf.Vec3d(*map(float, back)))
+        from scipy.spatial.transform import Rotation
+
+        x, y, z, w = Rotation.from_matrix(R).as_quat()
+        xf.AddOrientOp().Set(Gf.Quatf(float(w), float(x), float(y), float(z)))
+        xf.AddScaleOp().Set(Gf.Vec3f(0.036, 0.016, 0.014))   # 72 x 32 x 28 mm, roughly a C270
+        _bind(housing.GetPrim(), body)
     stage.GetRootLayer().Save()
 
 
@@ -484,39 +485,33 @@ def write_props(path: Path, vessel: VesselSpec, person_usd: Path) -> None:
 
 def _digest(*parts: str) -> str:
     digest = hashlib.sha256(BUILDER_VERSION.encode())
-    for path in (Path(__file__), Path(geo.__file__), Path(threads.__file__),
-                 Path(__file__).resolve().parents[1] / "labels.py", Path(__file__).with_name("people.py"),
-                 HOLDER_CAD / "tube_holder_base.stl", HOLDER_CAD / "tube_holder_insert.stl"):
+    for path in (Path(__file__), Path(geo.__file__), Path(threads.__file__), Path(rig.__file__),
+                 Path(__file__).resolve().parents[1] / "labels.py", Path(__file__).resolve().parents[1] / "tasks.py",
+                 geo.PICKUP_TASK):
         digest.update(path.read_bytes())
     for part in parts:
         digest.update(part.encode())
     return digest.hexdigest()[:10]
 
 
-def scene_usds(vessel: VesselSpec, cache: Path = CACHE) -> dict[str, Path | None]:
-    """USD paths for one scene, building what is missing. Keys: vessel, cap (None for cap "none"), rack (None for
-    the bottle), beaker, props."""
-    from .robot_assets import task_usds
-    from .people import person_usd
-
+def scene_usds(spec: TaskSpec, liquid: str | None = None, cache: Path = CACHE) -> dict[str, Path]:
+    """USD paths for one task's scene, building what is missing. Keys: vessel, cap, rack, tape_square, beaker,
+    props."""
+    liquid = spec.liquid if liquid is None else liquid
+    assert liquid in ("none", *LIQUID_RGBA), liquid
     shared = cache / f"shared_{_digest()}"
-    scene = cache / f"{vessel.scene_key}_{_digest(vessel.scene_key)}"
-    paths = {"vessel": scene / "vessel.usda", "props": scene / "props.usda",
-             "cap": None if vessel.cap == "none" else shared / f"cap_{vessel.container}.usda",
-             "rack": task_usds("so101_pickup")["rack"] if CONTAINERS[vessel.container].holder == "rack" else None,
-             "beaker": shared / "beaker.usda",
-             "holder": shared / "holder.usda" if vessel.container == "tube_50ml" else None}   # every tube scene
-    neck = shared / f"neck_{vessel.container}.usda"
+    paths = {"vessel": shared / f"vessel_{spec.id}_{liquid}.usda", "cap": shared / f"cap_{spec.vessel}.usda",
+             "rack": shared / "rack.usda", "tape_square": shared / "tape_square.usda",
+             "beaker": shared / "beaker.usda", "props": shared / "props.usda"}
+    neck = shared / f"neck_{spec.vessel}.usda"
+    builders = {"rack": write_rack, "tape_square": write_tape_square, "beaker": write_beaker, "props": write_props}
     if not neck.exists():
-        write_neck(neck, vessel.container)
+        write_neck(neck, spec.vessel)
     if not paths["vessel"].exists():
-        write_vessel(paths["vessel"], vessel, neck)
-    if not paths["props"].exists():
-        write_props(paths["props"], vessel, person_usd(cache / "people"))
-    if paths["cap"] is not None and not paths["cap"].exists():
-        write_cap(paths["cap"], vessel.container)
-    if not paths["beaker"].exists():
-        write_beaker(paths["beaker"])
-    if paths["holder"] is not None and not paths["holder"].exists():
-        write_holder(paths["holder"])
+        write_vessel(paths["vessel"], spec, liquid, neck)
+    if not paths["cap"].exists():
+        write_cap(paths["cap"], spec.vessel)
+    for name, build in builders.items():
+        if not paths[name].exists():
+            build(paths[name])
     return paths
