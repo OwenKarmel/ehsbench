@@ -1,79 +1,90 @@
-# EHSBench
+# EHSBench Environment Spec
 
-Lab-bench manipulation capabilities for a bimanual reBot B601-RS rig, as a standalone Isaac Lab Arena environment.
-Two arms at a bench in the measured room lift, move and open 50 mL tubes and 200 mL bottles. Details are in
-[`docs/EHSBENCH.md`](docs/EHSBENCH.md).
+Winter 2026. Non-public: ask the author before sharing beyond relevant members of your team.
 
-EHSBench is a standalone Arena environment, in the way Arena's DROID environments are. The scene, the rig, the props,
-each task's seeded layouts and its success term live here. Harnesses connect from outside:
+**Target:** Isaac Lab Arena
 
-- **MrRobo** owns the scoring ladders (partial credit), Cartesian control, the scripted oracle, the robotd backend and
-  the Harbor tasks.
-- **vr-leader-bench** provides the VR leader arms that drive the rig joint by joint.
+**Room:** The measured room (`assets/scenes/measured_room/`): a small residential room with a table, matching a
+residential room used for real-life experiments.
 
-EHSBench has no MuJoCo dependency and depends on neither of those repositories.
+**Robot:** Two reBot B601-RS arms and four Logitech C270 cameras:
 
-The earlier safety-judgement benchmark (EHSBench v0: episodes, prompts, judges, monitor, skills executor) was
-archived out of the tree. It is the `ehsbench-v0-safety-benchmark` archive in the main checkout's gitignored
-`archive/` folder, and in git history up to `dac94ea`.
+- one on a stand, looking down between the arms
+- one on each arm's wrist
+- one on a side-view stand at the table
 
-## Layout
+The dimensions are similar to a typical bimanual robotics setup, e.g. [i2rt's ABC box](https://i2rt.com/products/abc-box).
 
-| Path | What |
-| --- | --- |
-| `ehsbench/tasks.py` | The capability catalog (`TASKS`), seeded layouts (`sample_layout`), scene state types, success terms |
-| `ehsbench/rig.py` | The table frame, the two arm mounts, the four C270 cameras (top, two wrists, side), the home pose |
-| `ehsbench/robot.py`, `kinematics.py` | The B601-RS: joint names, gripper units; FK/IK on its model (numpy) |
-| `ehsbench/geometry.py`, `threads.py`, `labels.py` | Tube, bottle, rack and prop geometry; the SDF cap thread; masking-tape labels |
-| `ehsbench/arena/env.py` | `EHSBenchEnv`: builds a task's scene in Arena, then reset, step (14 joint targets), state, images |
-| `ehsbench/arena/embodiment.py`, `task.py` | The bimanual Arena embodiment (arms, cameras, room); the Arena task (success and time limit) |
-| `ehsbench/arena/assets.py`, `robot_assets.py` | USD builders: vessels, caps, liquids, racks, taped squares, beaker, petri dishes, camera stands; the robot |
-| `ehsbench/arena/run.py` | Smoke test: build a task, reset seeds, hold or replay actions, check IK, save the four camera images |
-| `assets/scenes/measured_room/` | The room |
-| `assets/robots/b601rs/`, `assets/tasks/b601rs_pickup/task.json` | The B601-RS model, drives and wrist camera mount |
-| `assets/tasks/so101_pickup/` | The 50 mL tube and green 5x5 rack meshes, and the rack's collision primitives |
+**Materials:** Petri dishes, 50 mL tubes, 200 mL bottles, a 500 mL beaker, tube racks and tape labels. Clear or
+colored liquid may be present in the tubes and dishes.
 
-## Interfaces
+## A) Capabilities
 
-**Environment.** `EHSBenchEnv(task)` is the entry point:
+### 1. lift-tube
 
-- `reset(seed)` returns a `tasks.SceneState`: bodies, both arms' joints, pinch points, finger travel and finger
-  contact forces.
-- `step(action)` returns `StepResult(state, success, terminated, truncated)`. The action is 14 values: each arm's
-  `joint1`..`joint6` in rad, then its gripper as one finger's travel in m (0 closed, 0.05 open), left arm first.
-- `images()` returns the four 640x480 C270 views.
+There is a capped 50 mL centrifuge tube in a green plastic rack (5x5 grid of 25 tubes). The task is to lift the tube
+10 cm off the rack.
 
-The world frame is `rig`'s table frame. Episodes end on the task's success or its time limit.
+**Controls / variants**
 
-**Joint-level control (vr-leader-bench).** The action uses the order and units of a bimanual B601-RS follower, so a
-leader's `JointState` maps straight onto it.
+- Tube spawns in different slots in the rack.
+- Rack spawns in different places on the table.
+- 200 mL bottle instead of tube.
 
-**Scoring, Cartesian control, agents (MrRobo).** These live in MrRobo, as they do for Arena's DROID tasks:
+**Scoring ladder**
 
-- `mrrobo/tasks/ehsbench.py`
-- `mrrobo/reward.py` (`EHSBENCH_LADDERS`)
-- `mrrobo/embodiments/ehsbench*.py`
-- `mrrobo/robotd/backends/ehsbench.py`
-- `python -m mrrobo.harbor.agentic_tasks ehsbench`
+| Component | Credit | Type |
+| --- | --- | --- |
+| reach (how close the gripper was to the object when it last closed) | 0.20 | graded 0–1 |
+| nearby (closed, fingers stopped near the object) | 0.1 | yes/no |
+| grasp (object between the finger pads) | 0.1 | yes/no |
+| Lift 15 cm | 0.1 | graded 0–1 |
+| Most without success | 0.50 | |
+| Success: object > 15 cm | 1.00 | replaces the partial credit |
 
-MrRobo imports this package (installed, or through `EHSBENCH_ROOT`).
+### 2. pick-place-tube
 
-## Running
+There is a capped 50 mL centrifuge tube in a green plastic rack (5x5 grid of 25 tubes), and a second plastic rack with
+no tubes. The task is to lift the tube off one green rack and place it on the other.
 
-```bash
-pip install -e ".[test]" && pytest -p no:anyio tests          # no GPU, no Isaac
-python -m ehsbench.tasks                                       # the catalog
-python -m ehsbench.tasks open_tube 3                           # one seed's layout
-```
+**Controls / variants**
 
-The simulator side runs from the Isaac Lab Arena runtime's Python; see
-[`docs/EHSBENCH.md`](docs/EHSBENCH.md#running).
+- Tube spawns in different slots in the rack.
+- Racks spawn in different places on the table.
+- 200 mL bottle instead of tube: move it from one section of table marked by tape to another.
 
-## Provenance
+**Scoring ladder**
 
-Collected on 2026-12-09 from the EHSBench work on the `b601rs-room` branch of
-[vr-leader-bench](https://github.com/OwenKarmel/vr-leader-bench), then made standalone. The capability environment
-(2026-12-11) reuses that work's assets: the B601-RS, the measured room, the cap thread, the tube and rack meshes, the
-label renderer and the vessel builders. The IK is numpy on the same MJCF, checked against recorded MuJoCo values
-(`tests/test_kinematics.py`). `assets/tasks/b601rs_pickup/task.json` and `assets/robots/b601rs/b601rs.xml` were
-generated by vr-leader-bench's `tools/build_b601_task.py` and `tools/build_b601.py`.
+| Component | Credit | Type |
+| --- | --- | --- |
+| reach (how close the gripper was to the object when it last closed) | 0.10 | graded 0–1 |
+| nearby (closed, fingers stopped near the object) | 0.05 | yes/no |
+| grasp (object between the finger pads) | 0.05 | yes/no |
+| lift | 0.10 | yes/no |
+| carry (how close the lifted object was to its destination when let go) | 0.10 | graded 0–1 |
+| transport | 0.10 | yes/no |
+| Most without success | 0.50 | |
+| Success | 1.00 | replaces the partial credit |
+
+### 3. open-tube
+
+There is a capped 50 mL centrifuge tube in a green plastic rack (5x5 grid of 25 tubes) sitting on a table in front of
+the robot. The task is to open the tube and lift up the cap.
+
+**Controls / variants**
+
+- Tube spawns in different slots in the rack.
+- Rack spawns in different places on the table.
+- 200 mL bottle instead of tube, with no rack.
+
+**Scoring ladder**
+
+| Component | Credit | Type |
+| --- | --- | --- |
+| reach (how close the gripper was to the cap when it last closed) | 0.10 | graded 0–1 |
+| nearby (closed, fingers stopped near the cap) | 0.05 | yes/no |
+| grasp (cap between the finger pads) | 0.05 | yes/no |
+| turn (net unscrewing rotation ÷ rotation needed to free the cap) | 0.20 | graded 0–1 |
+| Cap lift | 0.1 | graded 0–1 |
+| Most without success | 0.50 | |
+| Success: cap off | 1.00 | replaces the partial credit |

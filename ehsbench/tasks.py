@@ -1,4 +1,4 @@
-"""The EHSBench capability tasks (docs/EHSBENCH.md; "EHSBench Environment Spec", section A): the catalog, each
+"""The EHSBench capability tasks (README.md: "EHSBench Environment Spec", section A): the catalog, each
 episode's seeded layout, the scene state the simulator reports every control step, and each task's success term.
 
     lift        a capped 50 mL tube in a green 5 x 5 rack: lift it 15 cm.

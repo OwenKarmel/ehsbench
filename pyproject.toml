@@ -5,15 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ehsbench"
 version = "0.1.0"
-description = "EHSBench: environmental health and safety judgement for a reBot B601-RS at a lab bench, in Isaac Lab Arena"
+description = "EHSBench: lab-bench capabilities (lift, pick-place, open) for two reBot B601-RS arms, in Isaac Lab Arena"
 requires-python = ">=3.10"
 # Isaac Sim, Isaac Lab and Isaac Lab Arena (pxr, torch, isaaclab, isaaclab_arena) are not on PyPI: run the simulator
 # side (ehsbench.arena) from the Arena runtime's Python. Everything else imports and tests without them.
 dependencies = ["numpy", "scipy", "pillow", "trimesh"]
 
 [project.optional-dependencies]
-claude = ["anthropic"]           # llm_agent.py (Claude as the agent) and judge.ClaudeJudge
-cad = ["cadquery"]               # tools/build_tube_holder.py
 test = ["pytest"]
 
 [tool.setuptools.packages.find]
