@@ -25,5 +25,5 @@ until grep -q "following /leader" "$log" 2>/dev/null; do
     kill -0 $follower 2>/dev/null || { tail -30 "$log"; exit 1; }; sleep 2
 done
 cd "$VRLB"
-PYTHONPATH="$VRLB${PYTHONPATH:+:$PYTHONPATH}" "${LEADER_PYTHON:-$VRLB/.venv/bin/python}" \
+PYTHONPATH="$VRLB${PYTHONPATH:+:$PYTHONPATH}" "${LEADER_PYTHON:-$(dirname "$VRLB")/../../.venv/bin/python}" \
     -m vr_leader_bench.ros.leader --robot b601rs --hand "${HAND:-right}" "${args[@]}"
