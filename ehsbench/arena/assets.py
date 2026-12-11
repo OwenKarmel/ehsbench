@@ -285,11 +285,11 @@ def write_vessel(path: Path, spec: TaskSpec, liquid: str, neck_usd: Path) -> Non
     else:
         v, f = geo.lathe(geo.bottle_profile(), segments=64, close_top=False)
         _bind(_mesh(stage, "/vessel/visuals/shell", v, f).GetPrim(), shell)
-    liquid = geo.liquid_profile(key, fill)
-    if liquid:
+    profile = geo.liquid_profile(key, fill)
+    if profile:
         rgba = LIQUID_RGBA[liquid]
         look = _material(stage, "/vessel/Looks/liquid", rgba[:3], opacity=rgba[3], roughness=0.1)
-        lv, lf = geo.lathe(liquid, segments=48)
+        lv, lf = geo.lathe(profile, segments=48)
         _bind(_mesh(stage, "/vessel/visuals/liquid", lv, lf).GetPrim(), look)
     texture = texture_path(spec.label, key, path.parent / "labels")
     if spec.label:

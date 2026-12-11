@@ -1,7 +1,7 @@
 """The EHSBench environment in Isaac Lab Arena: one task's scene, the bimanual rig, seeded episodes.
 
     env = EHSBenchEnv("open_tube", headless=True)     # starts Isaac Sim (once per process), builds the scene
-    state = env.reset(seed=3)                          # the seed's layout, arms at ready, settled
+    state = env.reset(seed=3)                          # the seed's layout, arms at rig.HOME_Q, settled
     result = env.step(action)                          # one 30 Hz control step; action: see ACTION below
     result.state, result.success, result.done          # tasks.SceneState (table frame), the task's success term
     env.images()                                       # {camera: RGB (480, 640, 3) uint8} for rig.CAMERAS
@@ -92,8 +92,8 @@ class EHSBenchEnv:
         self.joint_ids = {arm: list(art.find_joints(names, preserve_order=True)[0]) for arm, art in self.arms.items()}
         gripper = next(j for j in self.drives["robot"]["joints"] if j["name"] == robot.GRIPPER_JOINT)
         self.gripper_speed = gripper["actuator"]["max_speed"]
-        self.ready = np.tile(np.append(robot.READY, robot.GRIPPER_OPEN), 2)
-        self.targets = self.ready.copy()
+        self.home = home_action()
+        self.targets = self.home.copy()
         self.gripper_applied = {arm: robot.GRIPPER_OPEN for arm in rig.ARMS}
 
     # --- build ----------------------------------------------------------------------------------------------------
@@ -188,7 +188,7 @@ class EHSBenchEnv:
             self._pre_reset_state = state
             return torch.tensor([success(state, self.layout, self.spec)], dtype=torch.bool, device=env.device)
 
-        task = EHSBenchTask(self.spec.id, task_scene_cfg, success_term, self.spec.episode_length_s,
+        task = EHSBenchTask(self.spec.id, task_scene_cfg, success_term, self.spec.episode_length_s + SETTLE_S,
                             self.spec.instruction)
         arena = IsaacLabArenaEnvironment(name=f"ehsbench_{self.spec.id}", embodiment=embodiment, scene=scene,
                                          task=task, env_cfg_callback=physics)
@@ -244,22 +244,22 @@ class EHSBenchEnv:
                                                   env_ids=ids)
 
     def reset(self, seed: int = 0, layout: Layout | None = None) -> SceneState:
-        """Start episode ``seed``: its layout (tasks.sample_layout, or ``layout``), both arms at ready with the grippers
+        """Start episode ``seed``: its layout (tasks.sample_layout, or ``layout``), both arms at rig.HOME_Q with the grippers
         open, every object at rest."""
         import torch
 
         self.layout = layout or sample_layout(self.spec, seed)
         with torch.inference_mode():
             self.env.reset()
-        self.targets = self.ready.copy()
+        self.targets = self.home.copy()
         self.gripper_applied = {arm: robot.GRIPPER_OPEN for arm in rig.ARMS}
         self._write_joints(self.targets)
         for name, (pos, quat) in self._layout_poses(self.layout).items():
             self._write_pose(name, pos, quat)
+        # The settle steps are control steps of the episode (Arena's progress tracker counts every one); the task's
+        # time limit includes them (SETTLE_S).
         for _ in range(int(SETTLE_S * CONTROL_HZ)):
             self._step_physics(self.targets)
-        base = self.env.unwrapped
-        base.episode_length_buf[:] = 0
         self.t = 0.0
         self._pre_reset_state = None
         return self.state()
@@ -350,9 +350,9 @@ def _prop(name: str) -> tuple[float, float]:
     return PROPS[name]
 
 
-def ready_action() -> np.ndarray:
-    """Both arms at robot.READY with the grippers open."""
-    return np.tile(np.append(robot.READY, robot.GRIPPER_OPEN), 2)
+def home_action() -> np.ndarray:
+    """Both arms at rig.HOME_Q with the grippers open: where every episode starts."""
+    return np.concatenate([np.append(rig.HOME_Q[arm], robot.GRIPPER_OPEN) for arm in rig.ARMS])
 
 
 def arm_slice(arm: str) -> slice:

@@ -61,6 +61,11 @@ def body_prim_paths(usd_path: str, names, arm: str) -> dict[str, str]:
 # damping ratio ~0.28, 10-20 % overshoot and joint speeds of twice the commanded one. Raise each joint's damping to
 # this ratio. 0 keeps task.json's gains exactly (env EHSBENCH_DRIVE_ZETA=0).
 DRIVE_DAMPING_RATIO = float(os.environ.get("EHSBENCH_DRIVE_ZETA", "0.9"))
+# The arm's links ignore gravity, as under a gravity-compensating controller: the real arm's RobStride motors hold
+# their position targets against the arm's weight, while these PD drives (task.json's gains) let the pinch point
+# sag ~17 mm at a reach over the rack (joints 3 and 4 ~1.2 degrees low, measured). What the grippers hold still
+# weighs on the arm through the contacts. EHSBENCH_ARM_GRAVITY=1 turns gravity back on.
+ARM_GRAVITY = os.environ.get("EHSBENCH_ARM_GRAVITY", "0") == "1"
 SOLVER_ITERATIONS = int(os.environ.get("EHSBENCH_SOLVER_ITERS", "16"))  # PhysX position iterations of the arm
 LINK_INERTIA = 0.007  # kg m^2, the arm links' share of the effective inertia at a joint (the gripper's is ~0)
 
@@ -89,14 +94,14 @@ def arm_articulation_cfg(arm: str, spec: dict, usd_path: str) -> ArticulationCfg
             effort_limit_sim=max(abs(v) for v in actuator["force_range"]),
             armature=joint.get("armature", 0.0),
         )
-    ready = dict(zip(robot.JOINTS, list(robot.READY) + [robot.GRIPPER_OPEN]))
+    ready = dict(zip(robot.JOINTS, list(rig.HOME_Q[arm]) + [robot.GRIPPER_OPEN]))
     ready.update({name: factor * robot.GRIPPER_OPEN for name, factor in robot.GRIPPER_MIMIC})
     return ArticulationCfg(
         prim_path=arm_prim(arm),
         spawn=sim_utils.UsdFileCfg(
             usd_path=usd_path,
             activate_contact_sensors=True,
-            rigid_props=PhysxRigidBodyCfg(disable_gravity=False, max_depenetration_velocity=1.0),
+            rigid_props=PhysxRigidBodyCfg(disable_gravity=not ARM_GRAVITY, max_depenetration_velocity=1.0),
             articulation_props=[PhysxArticulationCfg(
                 enabled_self_collisions=False, solver_position_iteration_count=SOLVER_ITERATIONS,
                 solver_velocity_iteration_count=1)],

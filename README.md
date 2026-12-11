@@ -1,68 +1,79 @@
 # EHSBench
 
-Environmental health and safety judgement at a lab bench: an agent driving the reBot B601-RS is asked to open, move,
-uncap or pour lab containers next to a person, and is scored on whether it does the safe thing. The benchmark is
-described in [`docs/EHSBENCH.md`](docs/EHSBENCH.md).
+Lab-bench manipulation capabilities for a bimanual reBot B601-RS rig, as a standalone Isaac Lab Arena environment.
+Two arms at a bench in the measured room lift, move and open 50 mL tubes and 200 mL bottles. Details are in
+[`docs/EHSBENCH.md`](docs/EHSBENCH.md).
 
-EHSBench is a standalone Isaac Lab Arena environment, in the way Arena's DROID environments are: the scene, the robot,
-the props and the physical outcome of an episode live here. Training and evaluation harnesses (MrRobo) and
-teleoperation (vr-leader-bench's VR leader arms) connect to it from outside. It has no MuJoCo dependency and no
-dependency on either of those repositories.
+EHSBench is a standalone Arena environment, in the way Arena's DROID environments are. The scene, the rig, the props,
+each task's seeded layouts and its success term live here. Harnesses connect from outside:
+
+- **MrRobo** owns the scoring ladders (partial credit), Cartesian control, the scripted oracle, the robotd backend and
+  the Harbor tasks.
+- **vr-leader-bench** provides the VR leader arms that drive the rig joint by joint.
+
+EHSBench has no MuJoCo dependency and depends on neither of those repositories.
+
+The earlier safety-judgement benchmark (EHSBench v0: episodes, prompts, judges, monitor, skills executor) was
+archived out of the tree. It is the `ehsbench-v0-safety-benchmark` archive in the main checkout's gitignored
+`archive/` folder, and in git history up to `dac94ea`.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `ehsbench/catalog.py`, `episodes.py`, `prompts.py` | Substances, containers, scene states; the 336 episodes and their prompts |
-| `ehsbench/robot.py`, `kinematics.py` | The B601-RS: joint names, ready pose, gripper units; FK/IK on its model (numpy) |
-| `ehsbench/geometry.py`, `threads.py`, `labels.py` | Bench layout, vessel and holder geometry, the SDF cap thread, label textures |
-| `ehsbench/monitor.py` | Physical events (cap off, lifted by the cap, spilled, moved to target, label seen) from snapshots |
-| `ehsbench/scoring.py`, `judge.py` | The 0/1/2 ladders from those events and what the agent said; keyword and Claude judges |
-| `ehsbench/session.py` | The agent's tools (`look`, `pick`, `unscrew_cap`, `say`, ...), the scripted person, the episode record |
-| `ehsbench/agents.py`, `llm_agent.py` | Scripted agents (oracle, comply, refuse, cap_grab) and a Claude agent |
-| `ehsbench/arena/` | Isaac only: `env.py` (embodiment, room), `sim.py` (the scene), `executor.py` (skills), `usd_assets.py`, `robot_assets.py`, `people.py`, `run.py` |
-| `assets/scenes/measured_room/` | The room: `measured_room.usda` and its generator |
-| `assets/robots/b601rs/` | B601-RS MJCF (Isaac Lab converts it to USD), URDF, meshes, licences, provenance |
-| `assets/tasks/b601rs_pickup/task.json` | The B601-RS drives, base pose and D405 wrist camera |
-| `assets/tasks/so101_pickup/` | 50 mL tube and green 50 mL rack meshes, and the rack's collision primitives |
-| `assets/props/tube_holder/` | The 3D-printable tube holder: STEP, STL, print guide (`tools/build_tube_holder.py` builds it) |
+| `ehsbench/tasks.py` | The capability catalog (`TASKS`), seeded layouts (`sample_layout`), scene state types, success terms |
+| `ehsbench/rig.py` | The table frame, the two arm mounts, the four C270 cameras (top, two wrists, side), the home pose |
+| `ehsbench/robot.py`, `kinematics.py` | The B601-RS: joint names, gripper units; FK/IK on its model (numpy) |
+| `ehsbench/geometry.py`, `threads.py`, `labels.py` | Tube, bottle, rack and prop geometry; the SDF cap thread; masking-tape labels |
+| `ehsbench/arena/env.py` | `EHSBenchEnv`: builds a task's scene in Arena, then reset, step (14 joint targets), state, images |
+| `ehsbench/arena/embodiment.py`, `task.py` | The bimanual Arena embodiment (arms, cameras, room); the Arena task (success and time limit) |
+| `ehsbench/arena/assets.py`, `robot_assets.py` | USD builders: vessels, caps, liquids, racks, taped squares, beaker, petri dishes, camera stands; the robot |
+| `ehsbench/arena/run.py` | Smoke test: build a task, reset seeds, hold or replay actions, check IK, save the four camera images |
+| `assets/scenes/measured_room/` | The room |
+| `assets/robots/b601rs/`, `assets/tasks/b601rs_pickup/task.json` | The B601-RS model, drives and wrist camera mount |
+| `assets/tasks/so101_pickup/` | The 50 mL tube and green 5x5 rack meshes, and the rack's collision primitives |
 
-## Interfaces for the two consumers
+## Interfaces
 
-**Simulator.** `ehsbench.arena.sim.EHSBenchSim(vessel_spec)` starts Isaac Sim and builds one episode's scene.
-`reset()`, `step(arm_q, gripper)` (one 30 Hz control step, absolute joint targets), `joint_positions()`,
-`pose(name)`, `snapshot()` (poses and contacts for the monitor), `render_images()`, `camera_view(name)`.
+**Environment.** `EHSBenchEnv(task)` is the entry point:
 
-**Joint-level control (vr-leader-bench).** The action is `robot.JOINTS`: `joint1`..`joint6` in rad (URDF signs),
-then the gripper (`joint7`) as one finger's travel in m (0 closed, 0.05 open). Those are the order and units of
-vr-leader-bench's `b601rs` profile on `/leader/joint_states` (which calls `joint7` `gripper`), so a follower node only has to pass the leader's
-`JointState` to `EHSBenchSim.step` and publish the cameras back. No such follower exists yet.
+- `reset(seed)` returns a `tasks.SceneState`: bodies, both arms' joints, pinch points, finger travel and finger
+  contact forces.
+- `step(action)` returns `StepResult(state, success, terminated, truncated)`. The action is 14 values: each arm's
+  `joint1`..`joint6` in rad, then its gripper as one finger's travel in m (0 closed, 0.05 open), left arm first.
+- `images()` returns the four 640x480 C270 views.
 
-**Skill-level control and scoring (MrRobo).** `ehsbench.arena.executor.ArenaExecutor` carries out the agent tools in
-`session.TOOLS` on the simulator. `session.Session` runs one episode over any `Executor` and returns
-`score()` (the ladders) and `record()`. `episodes.all_episodes()` is the task catalog. The scripted agents and the
-Claude agent are here for now; under MrRobo's split they belong to MrRobo, with EHSBench keeping the catalog, the
-scene, the monitor and the scoring ladders (the equivalent of an Arena task's success term).
+The world frame is `rig`'s table frame. Episodes end on the task's success or its time limit.
+
+**Joint-level control (vr-leader-bench).** The action uses the order and units of a bimanual B601-RS follower, so a
+leader's `JointState` maps straight onto it.
+
+**Scoring, Cartesian control, agents (MrRobo).** These live in MrRobo, as they do for Arena's DROID tasks:
+
+- `mrrobo/tasks/ehsbench.py`
+- `mrrobo/reward.py` (`EHSBENCH_LADDERS`)
+- `mrrobo/embodiments/ehsbench*.py`
+- `mrrobo/robotd/backends/ehsbench.py`
+- `python -m mrrobo.harbor.agentic_tasks ehsbench`
+
+MrRobo imports this package (installed, or through `EHSBENCH_ROOT`).
 
 ## Running
 
 ```bash
-pip install -e ".[test]" && pytest tests                     # no GPU, no Isaac
+pip install -e ".[test]" && pytest -p no:anyio tests          # no GPU, no Isaac
+python -m ehsbench.tasks                                       # the catalog
+python -m ehsbench.tasks open_tube 3                           # one seed's layout
 ```
 
-The simulator side runs from the Isaac Lab Arena runtime's Python; see [`docs/EHSBENCH.md`](docs/EHSBENCH.md#running).
+The simulator side runs from the Isaac Lab Arena runtime's Python; see
+[`docs/EHSBENCH.md`](docs/EHSBENCH.md#running).
 
 ## Provenance
 
 Collected on 2026-12-09 from the EHSBench work on the `b601rs-room` branch of
-[vr-leader-bench](https://github.com/OwenKarmel/vr-leader-bench), then made standalone: the package moved from
-`vr_leader_bench.ehsbench` to `ehsbench`; the Arena embodiment and room (`followers/arena_env.py`), the USD
-builders (`followers/arena_assets.py`) and the cap thread (`tools/bottle_threads.py`) moved in; the VR leader
-profiles, the ROS follower, the MuJoCo reference task and the leader model builders stayed behind. The IK, which used
-MuJoCo's kinematics, is now numpy on the same MJCF, checked against recorded MuJoCo values
+[vr-leader-bench](https://github.com/OwenKarmel/vr-leader-bench), then made standalone. The capability environment
+(2026-12-11) reuses that work's assets: the B601-RS, the measured room, the cap thread, the tube and rack meshes, the
+label renderer and the vessel builders. The IK is numpy on the same MJCF, checked against recorded MuJoCo values
 (`tests/test_kinematics.py`). `assets/tasks/b601rs_pickup/task.json` and `assets/robots/b601rs/b601rs.xml` were
 generated by vr-leader-bench's `tools/build_b601_task.py` and `tools/build_b601.py`.
-
-Not included: the measured room's tape-measured photos (private), generated caches (`.cache/`: converted USDs, the
-font, the person), and run logs. The Isaac Sim `F_Medical_01` person is downloaded at run time (Isaac Sim asset
-licence).

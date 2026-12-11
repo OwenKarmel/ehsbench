@@ -71,6 +71,15 @@ MOUNTS = {
 }
 
 
+HOME_Q = {
+    "left": (0.70, 0.05, 0.80, -1.19, 0.0, 0.0),
+    "right": (-0.70, 0.05, 0.80, -1.19, 0.0, 0.0),
+}
+"""Where an episode starts each arm (joint1..joint6, rad), grippers open: the hand up and back (its pinch point
+~15 cm from the base, 40 degrees inwards, 25 cm above the table), leaned 65 degrees so the wrist camera looks at
+the middle of the workspace, and out of the fixed cameras' way. Mirror images of each other."""
+
+
 def arm_ik(arm: str):
     """ehsbench.kinematics.ArmIK for one arm, in the table frame."""
     from .kinematics import ArmIK

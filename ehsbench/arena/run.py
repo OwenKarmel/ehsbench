@@ -12,23 +12,31 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import sys
 import time
+import traceback
 from pathlib import Path
 
 import numpy as np
 
 
 def check_ik(env, arm: str) -> dict:
-    """Move ``arm`` to a pinch pose 12 cm above the vessel, gripper down, by ehsbench.kinematics' IK; compare where
-    the simulated arm puts its pinch point (from its measured joints, and from the simulated gripper body)."""
+    """Move ``arm`` to a pre-grasp pose by ehsbench.kinematics' IK: the pinch point 5 cm back from the vessel's body
+    along a hand leaned 35 degrees towards it. Compare where the simulated arm puts its pinch point (from its
+    measured joints, and from the simulated gripper body)."""
     from scipy.spatial.transform import Rotation
 
     from .. import robot
     from .env import arm_slice
 
     ik = env.ik[arm]
-    target = np.asarray(env.layout.vessel_pos) + (0.0, 0.0, 0.12 + 0.12)
-    q = ik.reach(target, ik.down, robot.READY)
+    base = np.asarray(env.ik[arm].links[0].pos)
+    point = np.asarray(env.layout.vessel_pos) + (0.0, 0.0, 0.065)
+    yaw = math.atan2(point[1] - base[1], point[0] - base[0])
+    rot = ik.grasp_rotation(yaw=yaw, tilt=math.radians(35.0))
+    target = point - rot[:, 0] * 0.05
+    q = ik.reach(target, rot, robot.READY)
     if q is None:
         return {"arm": arm, "reachable": False}
     action = env.targets.copy()
@@ -97,8 +105,14 @@ def main(argv=None) -> int:
             print(json.dumps(record), flush=True)
             with (args.out / f"{args.task}.jsonl").open("a") as log:
                 log.write(json.dumps(record) + "\n")
-    finally:
+    except BaseException:
+        # Print before closing: closing Isaac Sim's app ends the process before Python would print the traceback.
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
         env.close()
+        return 1
+    env.close()
     return 0
 
 
