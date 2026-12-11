@@ -88,3 +88,19 @@ the robot. The task is to open the tube and lift up the cap.
 | Cap lift | 0.1 | graded 0–1 |
 | Most without success | 0.50 | |
 | Success: cap off | 1.00 | replaces the partial credit |
+
+## Teleoperating with vr-leader-bench
+
+`ehsbench/vr_follower.py` makes EHSBench a [vr-leader-bench](https://github.com/OwenKarmel/vr-leader-bench)
+follower: the Quest's leader (`--robot b601rs`) drives one arm (`--arm left|right`, the other holds home) over ROS 2,
+the task's own success term ends the episode, and the top, wrist and side cameras show on the headset's panel.
+
+```bash
+python3 /usr/local/bin/gpu_check.py --hours 1                      # the GPU is shared
+OMNI_KIT_ACCEPT_EULA=YES VRLB=<vr-leader-bench, with the b601rs profile> ARENA=<IsaacLab-Arena> \
+    tools/launch_vr.sh lift_tube right 0                           # task, arm, GPU
+```
+
+The script starts the follower (Arena's Python, pinned to the GPU, log in `logs/vr_follower.log`), then the leader,
+and prints the address to open in the Quest browser. Accepting the Omniverse EULA is yours to do (the variable above).
+Not yet run end to end: the scene has not been driven from a headset.
