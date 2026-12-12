@@ -45,7 +45,7 @@ THREAD_FRICTION = 0.25
 GRIP_FRICTION = 1.0
 CAP_RGB = {"tube_50ml": (0.85, 0.12, 0.10), "bottle_200ml": (0.95, 0.45, 0.08)}
 """Red tube caps and orange bottle caps, as in the spec's pictures."""
-PICKUP_MESHES = ASSETS / "tasks" / "so101_pickup" / "meshes"
+TUBE_MESHES = ASSETS / "labware" / "centrifuge_tube_50ml"
 PLASTIC = (0.93, 0.95, 0.97)
 GLASS = (0.86, 0.92, 0.95)
 
@@ -213,7 +213,7 @@ def _scaled(mesh, scale: float, dz: float = 0.0):
 def _stl(name: str):
     import trimesh
 
-    mesh = trimesh.load(PICKUP_MESHES / name, force="mesh")
+    mesh = trimesh.load(TUBE_MESHES / name, force="mesh")
     return np.asarray(mesh.vertices) * 0.001, np.asarray(mesh.faces)
 
 
@@ -366,14 +366,14 @@ def write_cap(path: Path, container: str) -> None:
 
 
 def write_rack(path: Path) -> None:
-    """The pickup task's rack as a rigid body: its box colliders (task.json, rack frame) and its visual mesh."""
+    """The pickup task's rack as a rigid body: its box colliders (assets/labware/tube_rack_50ml/rack.json, rack frame) and its visual mesh."""
     from ..arena.robot_assets import _transform, _write_body
 
     rack = geo.rack_spec()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.unlink(missing_ok=True)
-    # task.json gives the rack's world pose in the pickup task; its parts are in the rack's own frame.
-    _write_body(path, "rack", [(rack, np.eye(4))], geo.PICKUP_TASK.parent, mass=geo.RACK_MASS)
+    # rack.json gives the rack's world pose in the original pickup scene; its parts are in the rack's own frame.
+    _write_body(path, "rack", [(rack, np.eye(4))], geo.RACK_DIR, mass=geo.RACK_MASS)
 
 
 def write_tape_square(path: Path) -> None:
@@ -487,7 +487,7 @@ def _digest(*parts: str) -> str:
     digest = hashlib.sha256(BUILDER_VERSION.encode())
     for path in (Path(__file__), Path(geo.__file__), Path(threads.__file__), Path(rig.__file__),
                  Path(__file__).resolve().parents[1] / "labels.py", Path(__file__).resolve().parents[1] / "tasks.py",
-                 geo.PICKUP_TASK):
+                 geo.RACK_JSON):
         digest.update(path.read_bytes())
     for part in parts:
         digest.update(part.encode())
