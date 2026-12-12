@@ -1,7 +1,5 @@
 # EHSBench Environment Spec
 
-Winter 2026. Non-public: ask the author before sharing beyond relevant members of your team.
-
 **Target:** Isaac Lab Arena
 
 **Room:** The measured room (`assets/scenes/measured_room/`): a small residential room with a table, matching a
@@ -97,7 +95,7 @@ the task's own success term ends the episode, and the top, wrist and side camera
 
 ```bash
 python3 /usr/local/bin/gpu_check.py --hours 1                      # the GPU is shared
-OMNI_KIT_ACCEPT_EULA=YES VRLB=<vr-leader-bench, with the b601rs profile> ARENA=<IsaacLab-Arena> \
+OMNI_KIT_ACCEPT_EULA=YES VRLB=<vr-leader-bench, ehsbench-link branch> ARENA=<IsaacLab-Arena> \
     tools/launch_vr.sh lift_tube right 0                           # task, arm, GPU
 ```
 

@@ -4,7 +4,7 @@
 #
 #   tools/launch_vr.sh [task] [arm] [gpu]       e.g. tools/launch_vr.sh lift_tube right 0
 #
-# Environment: VRLB = vr-leader-bench checkout with the b601rs profile (default ~/vr-leader-bench), ARENA = Isaac Lab
+# Environment: VRLB = vr-leader-bench checkout of its ehsbench-link branch (default ~/vr-leader-bench), ARENA = Isaac Lab
 # Arena checkout with its .venv (default ~/IsaacLab-Arena). Check the GPU reservation first (gpu_check.py).
 set -euo pipefail
 task="${1:-lift_tube}"; arm="${2:-right}"; gpu="${3:-0}"
