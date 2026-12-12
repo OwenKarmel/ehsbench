@@ -10,7 +10,7 @@ Frames:
 
 Both vessels carry the SDF thread of ehsbench/threads.py (validated under PhysX: the cap screws on and off by
 contact), moved down so its lip sits at the vessel's lip_z. The 50 mL tube is the SO-101 pickup task's centrifuge
-tube (assets/tasks/so101_pickup/meshes), its thread widened by ``thread_scale`` (radii only; the pitch is unchanged)
+tube (assets/labware/centrifuge_tube_50ml), its thread widened by ``thread_scale`` (radii only; the pitch is unchanged)
 to match the real tube's 35 mm cap. Tubes stand in the pickup task's green 5 x 5 rack (50 mL, hexagonal wells); the
 200 mL bottle stands on the table.
 """
@@ -93,7 +93,9 @@ def vessel_mass(key: str, fill_ml: float) -> float:
 
 # --- the rack -------------------------------------------------------------------------------------------------------
 
-PICKUP_TASK = ASSETS / "tasks" / "so101_pickup" / "task.json"
+RACK_DIR = ASSETS / "labware" / "tube_rack_50ml"
+RACK_JSON = RACK_DIR / "rack.json"
+"""The green 5 x 5 rack: collision primitives, visual mesh and wells (from vr-leader-bench's pickup scene)."""
 RACK_FLOOR = 0.004
 """A racked tube stands this high above the tabletop (the rack's floor)."""
 RACK_HALF_EXTENTS = (0.115, 0.0953)
@@ -103,7 +105,7 @@ RACK_MASS = 0.424652
 
 
 def rack_spec() -> dict:
-    return json.loads(PICKUP_TASK.read_text())["rack"]
+    return json.loads(RACK_JSON.read_text())["rack"]
 
 
 def rack_wells_local() -> np.ndarray:

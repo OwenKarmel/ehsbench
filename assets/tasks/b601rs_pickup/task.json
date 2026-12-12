@@ -1,6 +1,6 @@
 {
  "task": "b601rs_pickup",
- "source": "assets/tasks/so101_pickup/task.json with the reBot B601-RS as the robot; tools/build_b601_task.py",
+ "source": "vr-leader-bench's SO-101 pickup task (its rack and tube now in assets/labware/) with the reBot B601-RS as the robot; tools/build_b601_task.py",
  "conventions": {
   "units": "metres, radians, kg, seconds",
   "frame": "world, z up; the robot faces +x",
@@ -12330,7 +12330,7 @@
   ],
   "fixed": true,
   "visual_mesh": {
-   "file": "../so101_pickup/meshes/tube_rack_50ml_hex.obj",
+   "file": "../../labware/tube_rack_50ml/tube_rack_50ml_hex.obj",
    "scale": 1.0,
    "rgba": [
     0.55,
@@ -13291,7 +13291,7 @@
     }
    ],
    "visual_mesh": {
-    "file": "../so101_pickup/meshes/centrifuge_tube_50ml_body.STL",
+    "file": "../../labware/centrifuge_tube_50ml/centrifuge_tube_50ml_body.STL",
     "scale": 0.001,
     "rgba": [
      1,
@@ -14877,7 +14877,7 @@
     }
    ],
    "visual_mesh": {
-    "file": "../so101_pickup/meshes/centrifuge_tube_50ml_cap.STL",
+    "file": "../../labware/centrifuge_tube_50ml/centrifuge_tube_50ml_cap.STL",
     "scale": 0.001,
     "rgba": [
      0.5,
