@@ -1,0 +1,39 @@
+# EHSBench pick_place_bottle: Move the 200 mL bottle from its taped square on the table to the empty taped square.
+# The objects start at the layout of seed 0; each episode's reset event lays them out from its seed
+# (episode k of a run with --seed s: seed s + k).
+env_name: ehsbench_pick_place_bottle
+external_yaml:
+- ehsbench_defaults.yaml
+objects:
+- id: vessel
+  registry_name: ehsbench_vessel
+  params:
+    task: pick_place_bottle
+- id: cap
+  registry_name: ehsbench_cap
+  params:
+    task: pick_place_bottle
+- id: beaker
+  registry_name: ehsbench_beaker
+  params:
+    task: pick_place_bottle
+- id: source_square
+  registry_name: ehsbench_tape_square
+  params:
+    task: pick_place_bottle
+- id: destination_square
+  registry_name: ehsbench_tape_square
+  params:
+    task: pick_place_bottle
+- id: props
+  registry_name: ehsbench_bench_props
+  params:
+    task: pick_place_bottle
+task:
+  composition: atomic
+  description: Move the 200 mL bottle from its taped square on the table to the empty taped square.
+  subtasks:
+  - kind: EHSBenchTask
+    params:
+      vessel: vessel
+      cap: cap

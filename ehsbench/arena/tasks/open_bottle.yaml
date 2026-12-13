@@ -1,0 +1,31 @@
+# EHSBench open_bottle: Unscrew the cap of the 200 mL bottle and lift the cap off.
+# The objects start at the layout of seed 0; each episode's reset event lays them out from its seed
+# (episode k of a run with --seed s: seed s + k).
+env_name: ehsbench_open_bottle
+external_yaml:
+- ehsbench_defaults.yaml
+objects:
+- id: vessel
+  registry_name: ehsbench_vessel
+  params:
+    task: open_bottle
+- id: cap
+  registry_name: ehsbench_cap
+  params:
+    task: open_bottle
+- id: beaker
+  registry_name: ehsbench_beaker
+  params:
+    task: open_bottle
+- id: props
+  registry_name: ehsbench_bench_props
+  params:
+    task: open_bottle
+task:
+  composition: atomic
+  description: Unscrew the cap of the 200 mL bottle and lift the cap off.
+  subtasks:
+  - kind: EHSBenchTask
+    params:
+      vessel: vessel
+      cap: cap

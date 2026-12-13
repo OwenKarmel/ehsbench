@@ -14,8 +14,14 @@ dependencies = ["numpy", "scipy", "pillow", "trimesh"]
 [project.optional-dependencies]
 test = ["pytest"]
 
+[project.entry-points."isaaclab_arena.plugins"]
+ehsbench = "ehsbench.arena.plugin"
+
 [tool.setuptools.packages.find]
 include = ["ehsbench*"]
+
+[tool.setuptools.package-data]
+"ehsbench.arena" = ["tasks/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

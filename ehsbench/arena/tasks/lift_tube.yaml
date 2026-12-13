@@ -1,0 +1,35 @@
+# EHSBench lift_tube: Lift the 50 mL tube out of the green rack, at least 15 cm up.
+# The objects start at the layout of seed 0; each episode's reset event lays them out from its seed
+# (episode k of a run with --seed s: seed s + k).
+env_name: ehsbench_lift_tube
+external_yaml:
+- ehsbench_defaults.yaml
+objects:
+- id: vessel
+  registry_name: ehsbench_vessel
+  params:
+    task: lift_tube
+- id: cap
+  registry_name: ehsbench_cap
+  params:
+    task: lift_tube
+- id: beaker
+  registry_name: ehsbench_beaker
+  params:
+    task: lift_tube
+- id: rack
+  registry_name: ehsbench_tube_rack
+  params:
+    task: lift_tube
+- id: props
+  registry_name: ehsbench_bench_props
+  params:
+    task: lift_tube
+task:
+  composition: atomic
+  description: Lift the 50 mL tube out of the green rack, at least 15 cm up.
+  subtasks:
+  - kind: EHSBenchTask
+    params:
+      vessel: vessel
+      cap: cap

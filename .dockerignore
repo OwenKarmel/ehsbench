@@ -1,0 +1,8 @@
+.git
+.cache
+.claude
+logs
+archive
+assets/scenes/measured_room/photos
+**/__pycache__
+*.egg-info

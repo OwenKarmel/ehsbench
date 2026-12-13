@@ -1,8 +1,10 @@
-"""Isaac Lab Arena pieces of the EHSBench rig: the bimanual B601-RS embodiment, its cameras, the room.
+"""The EHSBench rig as a registered Isaac Lab Arena embodiment, ``ehsbench_bimanual_b601rs``: two B601-RS arms and the
+four C270 cameras (top, both wrists, side).
 
-Import only after Isaac Sim has started (arena/env.py does this). The world frame is the table frame of ehsbench.rig;
-the room is placed so that its table is under the arms. task.json (b601rs_pickup) gives the drives and the wrist
-camera's mount; its quaternions are w x y z, Arena's and Isaac Lab's x y z w.
+Environment YAMLs name it by registry name, as RoboLab's name ``droid_abs_joint_pos``. Constructing it converts the
+robot's MJCF (once, then cached), so construct it only after Isaac Sim has started, as Arena's runners do; importing
+this module does not need it. The world frame is the table frame of ehsbench.rig. task.json (b601rs_pickup) gives the
+drives and the wrist camera's mount; its quaternions are w x y z, Arena's and Isaac Lab's x y z w.
 """
 
 from __future__ import annotations
@@ -15,22 +17,18 @@ import isaaclab.envs.mdp as mdp
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets import ArticulationCfg
-from isaaclab.envs.mdp.actions.actions_cfg import JointPositionActionCfg
 from isaaclab.managers import ObservationGroupCfg, ObservationTermCfg, SceneEntityCfg
 from isaaclab.sensors import CameraCfg
 from isaaclab.utils import configclass
 from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 
-from isaaclab_arena.assets.object import Object
-from isaaclab_arena.assets.object_type import ObjectType
+from isaaclab_arena.assets.register import register_asset
 from isaaclab_arena.embodiments.embodiment_base import EmbodimentBase
+from isaaclab_arena.utils.cameras import ArenaCameraCfg
 from isaaclab_arena.utils.pose import Pose
 
 from .. import rig, robot
-from ..paths import ASSETS
-
-DRIVEN = tuple(robot.JOINTS) + tuple(name for name, _ in robot.GRIPPER_MIMIC)
-"""The joints each arm's action drives, in order: robot.JOINTS, then the mimic fingers."""
+from .mdp import DRIVEN, B601RSArmActionCfg
 
 
 def arm_prim(arm: str) -> str:
@@ -121,8 +119,8 @@ class BimanualSceneCfg:
 
 @configclass
 class BimanualActionsCfg:
-    left_arm_joints: JointPositionActionCfg = MISSING
-    right_arm_joints: JointPositionActionCfg = MISSING
+    left_arm_joints: B601RSArmActionCfg = MISSING
+    right_arm_joints: B601RSArmActionCfg = MISSING
 
 
 @configclass
@@ -140,24 +138,66 @@ class ObservationsCfg:
     policy: PolicyObservationsCfg = PolicyObservationsCfg()
 
 
-class BimanualB601RSEmbodiment(EmbodimentBase):
-    """Two B601-RS arms (``left_arm``, ``right_arm``: rig.MOUNTS), fixed bases, absolute joint-position control.
+@configclass
+class C270CamerasCfg(ArenaCameraCfg):
+    """The rig's four C270s. Arena observes each as ``camera_obs/<name>_rgb`` when cameras are enabled."""
 
-    Action (18): for the left arm then the right, robot.JOINTS (joint1..joint6 rad, joint7 the gripper in m), then
-    the two mimic fingers (robot.GRIPPER_MIMIC), which EHSBenchEnv sets to follow joint7. Two independent
-    articulation roots, as Arena allows for bimanual embodiments.
+    top_camera: CameraCfg = MISSING
+    left_wrist_camera: CameraCfg = MISSING
+    right_wrist_camera: CameraCfg = MISSING
+    side_camera: CameraCfg = MISSING
+
+
+def jaw_and_wrist_prims(usd_path: str, spec: dict) -> dict[str, dict[str, str]]:
+    """Per arm, the prim paths of the gripper's two jaw bodies (``fixed``, ``moving``) and the wrist camera's link
+    (``wrist``)."""
+    fixed_jaw, moving_jaw = spec["robot"]["jaw_bodies"]
+    wrist = spec["cameras"]["wrist"]["parent"]
+    prims = {}
+    for arm in rig.ARMS:
+        bodies = body_prim_paths(usd_path, {fixed_jaw, moving_jaw, wrist}, arm)
+        prims[arm] = {"fixed": bodies[fixed_jaw], "moving": bodies[moving_jaw], "wrist": bodies[wrist]}
+    return prims
+
+
+def rig_usd_and_drives() -> tuple[str, dict]:
+    """The robot's USD (converted from its MJCF on first use) and task.json's drives."""
+    from .robot_assets import load_task_spec, robot_usd
+
+    return str(robot_usd(robot.MJCF)), load_task_spec(robot.DRIVES_TASK)
+
+
+@register_asset
+class BimanualB601RSEmbodiment(EmbodimentBase):
+    """Two B601-RS arms (``left_arm``, ``right_arm``: rig.MOUNTS), fixed bases, absolute joint-position control, and
+    the four C270s.
+
+    Action (14): for the left arm then the right, robot.JOINTS (joint1..joint6 rad, joint7 the gripper as one
+    finger's travel in m), absolute targets (mdp.B601RSArmAction: the gripper slews at the motor's top speed, the
+    mimic fingers follow it, and the arms hold rig.HOME_Q while an episode settles). Observations: the ``policy``
+    group has both arms' joint positions; with cameras, ``camera_obs`` has ``top_camera_rgb``,
+    ``left_wrist_camera_rgb``, ``right_wrist_camera_rgb`` and ``side_camera_rgb``. Two independent articulation
+    roots, as Arena allows for bimanual embodiments.
     """
 
-    name = "ehsbench_bimanual_b601rs"
     registry_name = "ehsbench_bimanual_b601rs"
+    tags = ["embodiment", "ehsbench"]
 
-    def __init__(self, spec: dict, usd_path: str):
-        super().__init__(initial_pose=None)
+    def __init__(self, enable_cameras: bool = False, **kwargs):
+        super().__init__(enable_cameras=enable_cameras, initial_pose=None, **kwargs)
+        usd_path, spec = rig_usd_and_drives()
         self.scene_config = BimanualSceneCfg(left_arm=arm_articulation_cfg("left", spec, usd_path),
                                              right_arm=arm_articulation_cfg("right", spec, usd_path))
+        prims = jaw_and_wrist_prims(usd_path, spec)
+        mount = spec["cameras"]["wrist"]
+        fixed = {camera.name: fixed_camera_cfg(camera) for camera in rig.FIXED_CAMERAS}
+        self.camera_config = C270CamerasCfg(
+            top_camera=fixed["top"], side_camera=fixed["side"],
+            **{f"{arm}_wrist_camera": wrist_camera_cfg(prims[arm]["wrist"] + "/c270", mount) for arm in rig.ARMS})
+        gripper = next(j for j in spec["robot"]["joints"] if j["name"] == robot.GRIPPER_JOINT)
         self.action_config = BimanualActionsCfg(**{
-            f"{arm}_arm_joints": JointPositionActionCfg(asset_name=f"{arm}_arm", joint_names=list(DRIVEN),
-                                                        use_default_offset=False, preserve_order=True)
+            f"{arm}_arm_joints": B601RSArmActionCfg(asset_name=f"{arm}_arm", arm=arm,
+                                                    gripper_speed=float(gripper["actuator"]["max_speed"]))
             for arm in rig.ARMS})
         self.observation_config = ObservationsCfg()
 
@@ -175,13 +215,20 @@ def pinhole(vfov_deg: float, width: int, height: int):
                                       vertical_aperture=vertical_aperture, clipping_range=(0.01, 10.0))
 
 
+def rtx_renderer_cfg():
+    """Isaac RTX with translucency, so the glass and the liquid in it render as they do through the real C270s."""
+    from isaaclab_physx.renderers.isaac_rtx_renderer_cfg import IsaacRtxRendererCfg, IsaacRtxRendererGlobalSettingsCfg
+
+    return IsaacRtxRendererCfg(global_settings=IsaacRtxRendererGlobalSettingsCfg(enable_translucency=True))
+
+
 def wrist_camera_cfg(prim_path: str, mount: dict) -> CameraCfg:
     """A C270 on the wrist, at the camera mount task.json gives (its pose in the link frame, OpenGL convention)."""
     width, height = rig.C270_RESOLUTION
     return CameraCfg(
         prim_path=prim_path, update_period=0.0, width=width, height=height, data_types=["rgb"],
         offset=CameraCfg.OffsetCfg(pos=tuple(mount["pos"]), rot=xyzw(mount["quat_wxyz"]), convention="opengl"),
-        spawn=pinhole(rig.C270_VFOV_DEG, width, height))
+        spawn=pinhole(rig.C270_VFOV_DEG, width, height), renderer_cfg=rtx_renderer_cfg())
 
 
 def fixed_camera_cfg(camera: rig.FixedCamera) -> CameraCfg:
@@ -194,24 +241,4 @@ def fixed_camera_cfg(camera: rig.FixedCamera) -> CameraCfg:
         prim_path="{ENV_REGEX_NS}/" + f"{camera.name}_camera", update_period=0.0, width=width, height=height,
         data_types=["rgb"],
         offset=CameraCfg.OffsetCfg(pos=tuple(camera.pos), rot=tuple(float(v) for v in quat), convention="opengl"),
-        spawn=pinhole(rig.C270_VFOV_DEG, width, height))
-
-
-ROOM_USD = ASSETS / "scenes" / "measured_room" / "measured_room.usda"
-"""The measured room (assets/scenes/measured_room/)."""
-
-
-def room_objects() -> list[Object]:
-    """The room (a static collider) placed so that its table is under the arms, and its lights: a ceiling bulb and
-    a dim dome."""
-    t_T_R = tuple(-v for v in rig.T_ORIGIN_R)
-    identity = (0.0, 0.0, 0.0, 1.0)
-    room = Object(name="room", usd_path=str(ROOM_USD), object_type=ObjectType.BASE,
-                  initial_pose=Pose(position_xyz=t_T_R, rotation_xyzw=identity))
-    bulb = Object(name="ceiling_light", object_type=ObjectType.BASE,
-                  spawner_cfg=sim_utils.SphereLightCfg(intensity=30000.0, radius=0.15, color=(1.0, 0.95, 0.85)),
-                  initial_pose=Pose(position_xyz=rig.room_to_table(rig.ROOM_CEILING_LIGHT_R), rotation_xyzw=identity))
-    dome = Object(name="light", object_type=ObjectType.BASE,
-                  spawner_cfg=sim_utils.DomeLightCfg(intensity=300.0, color=(1.0, 1.0, 1.0)),
-                  initial_pose=Pose(position_xyz=(0.0, 0.0, 0.0), rotation_xyzw=identity))
-    return [room, bulb, dome]
+        spawn=pinhole(rig.C270_VFOV_DEG, width, height), renderer_cfg=rtx_renderer_cfg())

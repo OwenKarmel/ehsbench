@@ -1,0 +1,51 @@
+# Settings shared by every EHSBench task: the rig, the measured room, its lights and the physics.
+# The rig, objects and task kinds are registered by ehsbench's Arena plugin (ehsbench.arena.plugin), so these
+# files load only where ehsbench is installed (tools/arena.sh, docker/ehsbench.Dockerfile).
+
+# Two reBot B601-RS arms at the table's near edge and four C270 cameras (top, both wrists, side).
+embodiment:
+  id: robot
+  registry_name: ehsbench_bimanual_b601rs
+  params: {}
+# The measured room, placed so that its table is under the arms: the table frame of ehsbench.rig is the world frame.
+background:
+  id: measured_room
+  registry_name: ehsbench_measured_room
+  params: {}
+# The room's light: a ceiling bulb over the table and a dim dome.
+objects:
+- id: light
+  registry_name: light
+  params:
+    intensity: 300.0
+    color: [1.0, 1.0, 1.0]
+- id: ceiling_light
+  registry_name: sphere_light
+  params:
+    intensity: 30000.0
+    radius: 0.15
+    color: [1.0, 0.95, 0.85]
+    initial_pose:
+      position_xyz: [-0.75, 0.35, 1.53]
+      rotation_xyzw: [0.0, 0.0, 0.0, 1.0]
+# PhysX at 240 Hz under 30 Hz control (TGS, the SDF thread's iteration counts, validated by vr-leader-bench's
+# tools/check_cap_thread_isaac.py); cameras render every control step.
+env_cfg_override:
+  decimation: 8
+  sim:
+    dt: 0.004166666666666667
+    render_interval: 8
+    physics_material:
+      static_friction: 1.0
+      dynamic_friction: 1.0
+    physics:
+      solver_type: 1
+      max_position_iteration_count: 192
+      max_velocity_iteration_count: 1
+      bounce_threshold_velocity: 0.2
+      friction_offset_threshold: 0.01
+      friction_correlation_distance: 0.00625
+      gpu_max_rigid_contact_count: 8388608
+      gpu_max_rigid_patch_count: 8388608
+      gpu_collision_stack_size: 268435456
+      gpu_max_num_partitions: 1

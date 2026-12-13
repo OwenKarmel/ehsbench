@@ -102,3 +102,42 @@ OMNI_KIT_ACCEPT_EULA=YES VRLB=<vr-leader-bench, ehsbench-link branch> ARENA=<Isa
 The script starts the follower (Arena's Python, pinned to the GPU, log in `logs/vr_follower.log`), then the leader,
 and prints the address to open in the Quest browser. Accepting the Omniverse EULA is yours to do (the variable above).
 Not yet run end to end: the scene has not been driven from a headset.
+
+## Running in Isaac Lab Arena
+
+EHSBench is an [Isaac Lab Arena plugin](https://github.com/isaac-sim/IsaacLab-Arena/pull/1804): installing the
+package registers its rig (`ehsbench_bimanual_b601rs`), scene assets (`ehsbench_measured_room`, `ehsbench_vessel`,
+`ehsbench_cap`, `ehsbench_tube_rack`, ...) and task kind (`EHSBenchTask`) with Arena, through the
+`isaaclab_arena.plugins` entry point in `pyproject.toml`. Each task is an environment YAML in `ehsbench/arena/tasks/`,
+like RoboLab's DROID tasks, and Arena's runners build, reset, step and score it on their own.
+
+```bash
+# Once: Arena's image at a commit with plugin support, then EHSBench's image on top of it.
+git clone https://github.com/isaac-sim/IsaacLab-Arena.git && cd IsaacLab-Arena && git submodule update --init
+docker/build_docker.sh -n isaaclab_arena:main-c0538a1           # Arena's own build script
+cd <ehsbench> && docker build -f docker/ehsbench.Dockerfile -t ehsbench-arena:latest .
+
+gpucal list                                                       # the GPU is shared: check, then book
+tools/arena.sh python isaaclab_arena/evaluation/policy_runner.py --policy_type zero_action \
+    --num_episodes 1 --seed 3 --output_base_dir /work/ehsbench/logs/arena \
+    --env_spec /work/ehsbench/ehsbench/arena/tasks/lift_tube.yaml
+tools/arena.sh python -m ehsbench.arena.catalog --run --seeds 0 1 2 --out /work/ehsbench/logs/arena_eval
+```
+
+`tools/arena.sh` runs a command in `ehsbench-arena:latest` with this checkout mounted over the installed one. Rebuild
+the image only when the entry points change. In an environment:
+
+- **Action (14):** absolute joint targets, left arm then right: joint1..joint6 (rad), then the gripper (one finger's
+  travel, m). The gripper slews at the motor's top speed. For the first 0.5 s of every episode the arms hold home,
+  whatever the policy sends, while the objects settle.
+- **Seeds:** episode `k` of a run with `--seed s` uses the layout of seed `s + k`, the same layout as
+  `EHSBenchEnv.reset(seed=s + k)`.
+- **Observations:** the `policy` group has both arms' joint positions. With `--enable_cameras`, the `camera_obs`
+  group has the four C270 images (`top_camera_rgb`, `left_wrist_camera_rgb`, `right_wrist_camera_rgb`,
+  `side_camera_rgb`), rendered every control step; `--record_camera_video` records them.
+- **Results:** `episode_results_rank0.jsonl` has Arena's `success` (the task's success term) and an `ehsbench`
+  field: the layout seed, the layout, and where the objects ended up.
+
+Physics (240 Hz PhysX under 30 Hz control), the lights and the rig are in `ehsbench/arena/tasks/ehsbench_defaults.yaml`.
+`EHSBenchEnv` (`ehsbench/arena/env.py`) builds the same YAML for code that wants `SceneState`s and images; the VR
+follower uses it.
