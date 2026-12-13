@@ -214,12 +214,13 @@ class SuccessPredicate:
 
 
 def record_episode(env, env_id: int, task_id: str, liquid: str) -> dict:
-    """Episode recorder term: the episode's task, layout seed and layout, and where its objects ended up."""
+    """Episode recorder term (Arena files it under the term's name, ``ehsbench``): the episode's task, layout seed
+    and layout, and where its objects ended up."""
     ctx = context(env, task_id, liquid)
     state = read_state(env, ctx, env_id)
-    return {"ehsbench": {
+    return {
         "task": ctx.spec.id, "liquid": ctx.liquid, "layout_seed": int(ctx.layout.seed), "layout": ctx.layout.to_json(),
         "success_term": bool(success(state, ctx.layout, ctx.spec)), "sim_s": round(state.t, 3),
         "objects": {name: {"pos": [round(float(v), 4) for v in b.pos], "tilt_deg": round(b.tilt_deg(), 2)}
                     for name, b in state.objects.items()},
-    }}
+    }

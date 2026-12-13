@@ -5,9 +5,10 @@
       description: Lift the 50 mL tube out of the green rack, at least 15 cm up.
       subtasks:
       - kind: EHSBenchTask
-        params: {task_id: lift_tube, vessel: vessel, cap: cap}
+        params: {vessel: vessel, cap: cap}
 
-``task_id`` is one of ehsbench.tasks.TASKS; ``vessel`` and ``cap`` are the ids of the scene's vessel and cap. Like
+``vessel`` and ``cap`` are the ids of the scene's vessel and cap; the task (one of ehsbench.tasks.TASKS) and the
+liquid are the vessel's ``task`` and ``liquid`` params, since Arena takes every string task param for a node id. Like
 Arena's own tasks (LiftObjectTask, PickAndPlaceTask), success is a CompletionCriteria whose predicate is the task's
 success term, ehsbench.tasks.success, evaluated on the simulator's state each control step; Arena turns it into the
 ``success`` termination. The task's reset event (mdp.reset_episode) lays out each episode from its seed, its contact
@@ -34,9 +35,9 @@ from .episode import SETTLE_S
 
 @register_task
 class EHSBenchTask(TaskBase):
-    def __init__(self, task_id: str, vessel: Asset, cap: Asset, liquid: str | None = None,
-                 episode_length_s: float | None = None, task_description: str | None = None):
-        """``liquid``: what the vessel holds, if not the task's own (it must match the vessel asset's)."""
+    def __init__(self, vessel: Asset, cap: Asset, episode_length_s: float | None = None,
+                 task_description: str | None = None):
+        task_id = getattr(vessel, "task_id", None)
         assert task_id in TASKS, f"Unknown EHSBench task {task_id!r}; one of {sorted(TASKS)}"
         spec = TASKS[task_id]
         assert (vessel.name, cap.name) == ("vessel", "cap"), (
@@ -44,7 +45,7 @@ class EHSBenchTask(TaskBase):
         super().__init__(episode_length_s=episode_length_s or spec.episode_length_s + SETTLE_S,
                          task_description=task_description or spec.instruction)
         self.task_id = task_id
-        self.liquid = liquid or spec.liquid
+        self.liquid = vessel.liquid
 
     def get_scene_cfg(self) -> Any:
         """The fingers' contact sensors, filtered to the vessel and the cap."""

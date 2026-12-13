@@ -31,6 +31,5 @@ task:
   subtasks:
   - kind: EHSBenchTask
     params:
-      task_id: open_tube
       vessel: vessel
       cap: cap

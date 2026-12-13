@@ -27,6 +27,5 @@ task:
   subtasks:
   - kind: EHSBenchTask
     params:
-      task_id: lift_bottle
       vessel: vessel
       cap: cap

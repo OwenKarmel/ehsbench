@@ -69,7 +69,6 @@ def arena_environment(task_id: str, *, liquid: str | None = None, cameras: bool 
         for obj in data["objects"]:
             if obj["registry_name"] == "ehsbench_vessel":
                 obj["params"]["liquid"] = liquid
-        data["task"]["subtasks"][0]["params"]["liquid"] = liquid
     return ArenaEnvGraphSpec.model_validate(data).to_arena_env(enable_cameras=cameras)
 
 

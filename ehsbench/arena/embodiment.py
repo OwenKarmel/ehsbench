@@ -215,13 +215,20 @@ def pinhole(vfov_deg: float, width: int, height: int):
                                       vertical_aperture=vertical_aperture, clipping_range=(0.01, 10.0))
 
 
+def rtx_renderer_cfg():
+    """Isaac RTX with translucency, so the glass and the liquid in it render as they do through the real C270s."""
+    from isaaclab_physx.renderers.isaac_rtx_renderer_cfg import IsaacRtxRendererCfg, IsaacRtxRendererGlobalSettingsCfg
+
+    return IsaacRtxRendererCfg(global_settings=IsaacRtxRendererGlobalSettingsCfg(enable_translucency=True))
+
+
 def wrist_camera_cfg(prim_path: str, mount: dict) -> CameraCfg:
     """A C270 on the wrist, at the camera mount task.json gives (its pose in the link frame, OpenGL convention)."""
     width, height = rig.C270_RESOLUTION
     return CameraCfg(
         prim_path=prim_path, update_period=0.0, width=width, height=height, data_types=["rgb"],
         offset=CameraCfg.OffsetCfg(pos=tuple(mount["pos"]), rot=xyzw(mount["quat_wxyz"]), convention="opengl"),
-        spawn=pinhole(rig.C270_VFOV_DEG, width, height))
+        spawn=pinhole(rig.C270_VFOV_DEG, width, height), renderer_cfg=rtx_renderer_cfg())
 
 
 def fixed_camera_cfg(camera: rig.FixedCamera) -> CameraCfg:
@@ -234,4 +241,4 @@ def fixed_camera_cfg(camera: rig.FixedCamera) -> CameraCfg:
         prim_path="{ENV_REGEX_NS}/" + f"{camera.name}_camera", update_period=0.0, width=width, height=height,
         data_types=["rgb"],
         offset=CameraCfg.OffsetCfg(pos=tuple(camera.pos), rot=tuple(float(v) for v in quat), convention="opengl"),
-        spawn=pinhole(rig.C270_VFOV_DEG, width, height))
+        spawn=pinhole(rig.C270_VFOV_DEG, width, height), renderer_cfg=rtx_renderer_cfg())

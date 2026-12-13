@@ -72,6 +72,7 @@ class _BenchObject(Object):
         name = name or self.usd_key
         assert task in TASKS, f"{self.registry_name}: unknown EHSBench task {task!r}"
         usd = scene_usds(TASKS[task], liquid)[self.usd_key]
+        self.task_id, self.liquid = task, liquid or TASKS[task].liquid
         kwargs.setdefault("initial_pose", _seed0_pose(task, name))
         super().__init__(name=name, usd_path=str(usd), object_type=self.object_type, tags=list(self.tags), **kwargs)
 

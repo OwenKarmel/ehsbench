@@ -53,5 +53,5 @@ def test_every_task_yaml_names_its_scene_objects(task):
     ids = {obj["id"] for obj in data["objects"]}
     assert set(episode.scene_objects(TASKS[task])) <= ids
     (subtask,) = data["task"]["subtasks"]
-    assert subtask["kind"] == "EHSBenchTask" and subtask["params"]["task_id"] == task
+    assert subtask["kind"] == "EHSBenchTask" and subtask["params"] == {"vessel": "vessel", "cap": "cap"}
     assert all(obj["params"]["task"] == task for obj in data["objects"])
