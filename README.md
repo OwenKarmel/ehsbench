@@ -87,6 +87,10 @@ the robot. The task is to open the tube and lift up the cap.
 | Most without success | 0.50 | |
 | Success: cap off | 1.00 | replaces the partial credit |
 
+## Headless simulation at 30 Hz
+
+See [real-time Isaac Sim control](tools/realtime/README.md) for the RTX 5060 launcher and the physics comparison against stock Isaac Sim.
+
 ## Teleoperating with vr-leader-bench
 
 `ehsbench/vr_follower.py` makes EHSBench a [vr-leader-bench](https://github.com/OwenKarmel/vr-leader-bench)

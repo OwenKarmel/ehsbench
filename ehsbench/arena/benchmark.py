@@ -1,0 +1,253 @@
+"""Measure single-scene, headless EHSBench wall time and compare trajectories across fresh processes."""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import time
+import traceback
+
+import numpy as np
+
+from ..tasks import TASKS
+from .env import EHSBenchEnv, _np
+
+
+def command(home: np.ndarray, t: float) -> np.ndarray:
+    """Exercise both arms and both grippers with deterministic absolute commands."""
+    x = home.copy()
+    a = 2 * np.pi * t / 3
+    x[0::7] += (0.17 * np.sin(a), -0.19 * np.sin(a))
+    x[1::7] += 0.08 * np.sin(2 * a)
+    x[5::7] += 0.25 * np.sin(0.5 * a)
+    x[6::7] *= 0.6 + 0.4 * np.cos(2 * a)
+    return x
+
+
+def snapshot(env, state, *, done=False) -> dict[str, np.ndarray]:
+    """Read the entire articulation state, including the mimic joints, and all rigid body velocities."""
+    # At an episode boundary Lab has already reset the live views.
+    # Read those views consistently on both sides of the comparison.
+    cached = env.realtime is not None and not done
+    fields = env.realtime.snapshot() if cached else {}
+    for arm, art in env.arms.items():
+        if not cached:
+            fields[f"{arm}.q"] = _np(art.data.joint_pos)[0].copy()
+            fields[f"{arm}.dq"] = _np(art.data.joint_vel)[0].copy()
+        for name, forces in state.arms[arm].contacts.items():
+            fields[f"{arm}.{name}.forces"] = np.asarray(forces)
+    for name, obj in state.objects.items():
+        fields[f"{name}.pos"] = obj.pos.copy()
+        fields[f"{name}.quat"] = obj.quat.copy()
+        fields[f"{name}.v"] = obj.lin_vel.copy()
+        if not cached:
+            fields[f"{name}.omega"] = _np(env.scene[name].data.root_ang_vel_w)[0].copy()
+    return fields
+
+
+def compare(actual, reference) -> dict:
+    """No tolerances. Report the first differing sample and largest absolute delta per field."""
+    if set(reference) != set(actual):
+        raise ValueError("Reference and run have different fields")
+    errors = {}
+    for name, values in actual.items():
+        expected = reference[name]
+        if expected.shape != values.shape:
+            raise ValueError(f"{name} has shape {values.shape}, expected {expected.shape}")
+        if np.array_equal(expected, values):
+            continue
+        first = int(np.nonzero(expected != values)[0][0])
+        errors[name] = {"first": first, "max_abs": float(np.abs(values - expected).max())}
+    return errors
+
+
+@contextmanager
+def physics_trace(env, enabled):
+    """Sample directly after each fetch, before Lab can reset a finished episode."""
+    if not enabled:
+        yield {}
+        return
+
+    import torch
+    import warp as wp
+
+    sim = env.env.unwrapped.sim
+    sources = {}
+    for arm, art in env.arms.items():
+        view = art.root_view
+        sources[f"physics.{arm}.joints"] = view.get_dof_positions
+        sources[f"physics.{arm}.speeds"] = view.get_dof_velocities
+        sources[f"physics.{arm}.links"] = view.get_link_transforms
+        sources[f"physics.{arm}.velocities"] = view.get_link_velocities
+    for name in env._objects():
+        view = env.scene[name].root_view
+        sources[f"physics.{name}.transform"] = view.get_transforms
+        sources[f"physics.{name}.velocity"] = view.get_velocities
+    records, buffers, frames = {}, {}, []
+    step = sim.step
+    previous = vars(sim).get("step")
+
+    def capture(*args, **kwargs):
+        result = step(*args, **kwargs)
+        # PhysX refreshes each view in place. Read all of them on every
+        # substep, but synchronize the host once for the whole frame.
+        for key, read in sources.items():
+            raw = read()
+            if key not in buffers or raw.ptr != buffers[key][0]:
+                tensor = wp.to_torch(raw)
+                buffers[key] = raw.ptr, tensor.shape, tensor.reshape(-1)
+        frame = torch.cat([flat for _, _, flat in buffers.values()])
+        frames.append(frame.detach().cpu().numpy())
+        return result
+
+    sim.step = capture
+    try:
+        yield records
+    finally:
+        if previous is None:
+            del sim.step
+        else:
+            sim.step = previous
+        if frames:
+            matrix = np.stack(frames)
+            start = 0
+            for key, (_, shape, flat) in buffers.items():
+                end = start + flat.shape[0]
+                records[key] = matrix[:, start:end].reshape(len(frames), *shape)
+                start = end
+
+
+def run(env, args, reference=None) -> dict:
+    import torch
+
+    sim = env.env.unwrapped.sim
+    state = env.reset(args.seed)
+    commands = None
+    full_lift = False
+    if args.scripted:
+        # Only actuator targets are stored. The whole scene, including
+        # grasp forces and success, is simulated anew on every run.
+        path = Path(__file__).resolve().parents[2] / "tools/realtime/lift_tube.npz"
+        with np.load(path, allow_pickle=False) as data:
+            lift = data["actions"]
+            commands = lift[:args.steps]
+            full_lift = len(commands) == len(lift)
+    elif reference is not None:
+        commands = reference["actions"]
+    tracing = args.save is not None or reference is not None
+    records = [snapshot(env, state)] if tracing else []
+    steps = len(commands) if commands is not None else args.steps
+    actions, outcomes, intervals = [], [], []
+    first = sim.get_physics_step_count()
+    before = env.realtime.counts() if env.realtime else None
+    capture = args.physics_trace or (reference is not None and any(k.startswith("physics.") for k in reference))
+    with physics_trace(env, capture) as samples:
+        torch.cuda.synchronize()
+        max_lag = 0.0
+        start = time.perf_counter()
+        for i in range(steps):
+            tick = time.perf_counter()
+            x = commands[i] if commands is not None else command(env.home, (i + 1) * env.control_dt)
+            result = env.step(x)
+            state = result.state
+            if tracing:
+                actions.append(x.copy())
+                outcomes.append((result.success, result.terminated, result.truncated))
+                records.append(snapshot(env, state, done=result.done))
+            intervals.append(time.perf_counter() - tick)
+            if args.pace:
+                remaining = start + (i + 1) * env.control_dt - time.perf_counter()
+                max_lag = max(max_lag, -remaining)
+                if remaining > 0:
+                    time.sleep(remaining)
+            if result.done:
+                break
+        torch.cuda.synchronize()
+        wall = time.perf_counter() - start
+    count = sim.get_physics_step_count() - first
+    simulated = count * sim.get_physics_dt()
+    if count != 8 * len(intervals) or not np.isclose(simulated, len(intervals) / 30, rtol=0, atol=1e-8):
+        raise RuntimeError(f"Unexpected simulation clock advance ({count} substeps, {simulated} seconds)")
+    if full_lift and (len(intervals) != steps or not result.success):
+        raise RuntimeError(f"Expected the scripted lift to succeed on tick {steps}, got {len(intervals)} ticks "
+                           f"and success={result.success}")
+    summary = dict(task=args.task, seed=args.seed, ticks=len(intervals), physics_steps=count,
+                   simulated_s=simulated, wall_s=wall, realtime_factor=simulated / wall,
+                   mean_ms=1000 * float(np.mean(intervals)), p95_ms=1000 * float(np.percentile(intervals, 95)),
+                   max_ms=1000 * max(intervals), over_budget=sum(t > env.control_dt for t in intervals),
+                   paced=args.pace, tracing=tracing, success=result.success, done=result.done)
+    if args.pace:
+        summary.update(max_lag_ms=1000 * max_lag, work_s=sum(intervals))
+    if before is not None:
+        after = env.realtime.counts()
+        summary.update(mesh=after.mesh - before.mesh, fused=after.fused - before.fused,
+                       fallback=after.stock - before.stock, last_fallback=after.last_fallback)
+        if after.fused == before.fused:
+            raise RuntimeError(f"No accelerated solver steps. GPU kernel counts were {after}")
+    if tracing:
+        actual = {name: np.stack([s[name] for s in records]) for name in records[0]}
+        if capture and not samples:
+            raise RuntimeError("No physics steps were captured")
+        for key, series in samples.items():
+            if len(series) != count:
+                raise RuntimeError(f"Recorded {len(series)} of {count} steps for {key}")
+            actual[key] = series
+        summary["physics_trace"] = capture
+        actual.update(actions=np.stack(actions), outcomes=np.asarray(outcomes, dtype=np.uint8))
+        if not all(np.isfinite(v).all() for v in actual.values()):
+            raise RuntimeError("Non-finite physics result")
+        if args.save is not None:
+            np.savez(args.save, **actual)
+        if reference is not None:
+            summary["differences"] = compare(actual, reference)
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--task", choices=TASKS, default="lift_tube")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--steps", type=int, default=300, help="number of 30 Hz control steps after reset")
+    parser.add_argument("--save", type=Path, help="write an NPZ trajectory, including the settled initial state")
+    parser.add_argument("--physics-trace", action="store_true",
+                        help="also save all link and body poses and velocities at 240 Hz (adds readback overhead)")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--reference", type=Path, help="replay all commands in an NPZ and check for exact equality")
+    source.add_argument("--scripted", action="store_true", help="drive a recorded 286-tick lift_tube input sequence (seed 0)")
+    parser.add_argument("--pace", action="store_true", help="sleep until the next tick when ahead of schedule")
+    parser.add_argument("--require-realtime", action="store_true",
+                        help="require 1x sustained speed, or at most one tick of lag with --pace")
+    args = parser.parse_args()
+    if args.scripted and (args.task != "lift_tube" or args.seed != 0):
+        parser.error("The scripted lift is for lift_tube seed 0")
+    if args.physics_trace and not args.save:
+        parser.error("--physics-trace requires --save. Replay detects 240 Hz traces automatically")
+    if args.steps <= 0:
+        parser.error("steps must be positive")
+    reference = None
+    if args.reference:
+        with np.load(args.reference, allow_pickle=False) as data:
+            reference = dict(data)
+    env = EHSBenchEnv(args.task, cameras=False)
+    status = 1
+    try:
+        summary = run(env, args, reference)
+        print("EHSBench benchmark", json.dumps(summary, sort_keys=True), flush=True)
+        # A paced run that sleeps until the final deadline always includes
+        # some OS wake-up latency. Check the actual worst lag in this mode.
+        slow = args.require_realtime and (
+            summary["max_lag_ms"] > env.control_dt * 1000 if args.pace else summary["realtime_factor"] < 1.0
+        )
+        status = int(bool(summary.get("differences")) or slow)
+    except BaseException:
+        # Fast shutdown exits the process before Python can report a traceback.
+        traceback.print_exc()
+    finally:
+        env.close(exit_code=status)
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

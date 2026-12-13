@@ -1,0 +1,381 @@
+// Portions adapted from NVIDIA PhysX. See LICENSE-PhysX.txt for terms.
+// The two B601-RS trees have six revolutes, a fixed wrist and three
+// prismatic joints. Each has a single degree of freedom or none.
+// Constraint updates follow internalConstraints2.cu and forwardDynamic2.cu.
+
+using LinkBlock = PxgArticulationBlockLinkData;
+using JointBlock = PxgArticulationBlockDofData;
+struct Dof {
+    V motion, Is, IsInvD, row0, row1, deltaA, deltaB;
+    float inv;
+    float maxVel, maxDrive, recip, response, fricS, fricD, visc, maxFriction;
+    float errorL, errorH, lo, hi, drive, friction;
+    float q, dq, extvel;
+    Dy::ArticulationImplicitDriveDesc desc;
+    DEV void load(JointBlock& d, unsigned i, float dt) {
+        motion = loadSpatialVector(d.mWorldMotionMatrix, i);
+        Is = loadSpatialVector(d.mIsW, i);
+        IsInvD = loadSpatialVector(d.mIsInvDW, i);
+        inv = d.mInvStIsT_x[i];
+        auto& c = d.mConstraintData;
+        row0 = loadSpatialVector(c.mRow0, i);
+        row1 = loadSpatialVector(c.mRow1, i);
+        deltaA = loadSpatialVector(c.mDeltaVA, i);
+        deltaB = loadSpatialVector(c.mDeltaVB, i);
+        maxVel = c.mMaxJointVelocity[i];
+        maxDrive = c.mConstraintMaxImpulse[i];
+        recip = c.mRecipResponse[i];
+        response = c.mResponse[i];
+        fricS = c.mStaticFrictionEffort[i] * dt;
+        fricD = c.mDynamicFrictionEffort[i] * dt;
+        visc = c.mViscousFrictionCoefficient[i] * dt;
+        maxFriction = c.mMaxDeprecatedFrictionForce[i];
+        auto e = c.mLimitError_LowX_highY[i];
+        errorL = e.x;
+        errorH = e.y;
+        lo = c.mLowImpulse[i];
+        hi = c.mHighImpulse[i];
+        drive = c.mDriveImpulse[i];
+        friction = c.mAccumulatedFrictionImpulse[i];
+        desc = c.getImplicitDriveDesc(i);
+        q = d.mJointPositions[i];
+        dq = d.mJointVelocities[i];
+    }
+    DEV void store(JointBlock& d, unsigned i) const {
+        auto& c = d.mConstraintData;
+        c.mLowImpulse[i] = lo;
+        c.mHighImpulse[i] = hi;
+        c.mDriveImpulse[i] = drive;
+        c.mAccumulatedFrictionImpulse[i] = friction;
+        d.mJointPositions[i] = q;
+        d.mJointVelocities[i] = dq;
+    }
+    DEV float driveStep(V parent, V child, V dp, V dc, float elapsed, float dt, float idt, float bias) {
+        float v = row1.innerProduct(child) - row0.innerProduct(parent);
+        float p = row1.innerProduct(dc) - row0.innerProduct(dp);
+        float ff = 0.f;
+        // In PhysX the legacy friction model runs before the drive. The
+        // static/dynamic/viscous model runs after the drive.
+        const bool legacy = fricS == 0.f && visc == 0.f;
+        if (legacy) {
+            ff = PxClamp(-v * recip + 0.f, -maxFriction, maxFriction);
+            friction = ff;
+            v += ff * response;
+        }
+        float unclamped = computeDriveImpulse(drive, v, p, elapsed, desc);
+        float f = PxClamp(unclamped, -maxDrive, maxDrive);
+        float df = f - drive;
+        drive = f;
+        v += df * response;
+        if (!legacy) {
+            ff = computeFrictionImpulse(0.f - v * recip, fricS, fricD, visc, v);
+            friction += ff;
+            v += ff * response;
+        }
+        float fl = computeLimitImpulse(dt, idt, false, response, recip, bias, errorL, errorH, p, lo, hi, v);
+        float fv = 0.f;
+        if (PxAbs(v) > maxVel) fv = (PxClamp(v, -maxVel, maxVel) - v) * recip;
+        return ff + df + fl + fv;
+    }
+};
+struct Link {
+    Vec rw;
+    V v, dm, pm, sv, si, internal, cf, scratch;
+    V extacc;
+    V imp;
+    DEV void load(LinkBlock& b, unsigned i) {
+        rw = Vec(b.mRw_x[i], b.mRw_y[i], b.mRw_z[i]);
+        v = loadSpatialVector(b.mMotionVelocity, i);
+        dm = loadSpatialVector(b.mDeltaMotion, i);
+        pm = loadSpatialVector(b.mPosMotionVelocity, i);
+        sv = loadSpatialVector(b.mSolverSpatialDeltaVel, i);
+        si = loadSpatialVector(b.mSolverSpatialImpulse, i);
+        internal = loadSpatialVector(b.mSolverSpatialInternalConstraintImpulse, i);
+        cf = loadSpatialVector(b.mConstraintForces, i);
+        scratch = loadSpatialVector(b.mScratchDeltaV, i);
+        imp = V::Zero();
+    }
+    DEV void store(LinkBlock& b, unsigned i) const {
+        storeSpatialVector(b.mMotionVelocity, v, i);
+        storeSpatialVector(b.mDeltaMotion, dm, i);
+        storeSpatialVector(b.mPosMotionVelocity, pm, i);
+        storeSpatialVector(b.mSolverSpatialDeltaVel, sv, i);
+        storeSpatialVector(b.mSolverSpatialImpulse, si, i);
+        storeSpatialVector(b.mSolverSpatialInternalConstraintImpulse, internal, i);
+        storeSpatialVector(b.mConstraintForces, cf, i);
+        storeSpatialVector(b.mScratchDeltaV, scratch, i);
+    }
+};
+__device__ constexpr unsigned parentOf(unsigned j) { return j > 7 ? 7 : j - 1; }
+__device__ constexpr unsigned dofOf(unsigned j) { return j > 7 ? j - 2 : j - 1; }
+DEV V translate(const Vec& v, const V& x) {
+    return Dy::FeatherstoneArticulation::translateSpatialVector(v, x);
+}
+struct Arm {
+    Link l[11];
+    Dof d[9];
+    PxTransform pose;
+    PxQuat prev, delta;
+    Dy::SpatialMatrix inertia;
+    PxSpatialMatrix hand;
+    V rootExt;
+    unsigned contacts[11], joints;
+    DEV void load(Inputs in, unsigned a) {
+        unsigned i = threadIdx.x % 32;
+        auto& ac = *in.a->mArticulationBlocks;
+        if (i < 9) d[i].load(in.a->mArticulationDofBlocks[i], a, in.s->stepDt);
+        auto* links = in.a->mArticulationLinkBlocks;
+        if (i < 11) {
+            l[i].load(links[i], a);
+            contacts[i] = links[i].mNbStaticContacts[a];
+        }
+        if (!i) {
+            joints = links->mNbStaticJoints[a];
+            loadSpatialMatrix(ac.mInvSpatialArticulatedInertia, a, inertia);
+            loadSpatialMatrix(links[7].mSpatialResponseMatrix, a, hand);
+            pose = loadSpatialTransform(links->mAccumulatedPose, a);
+            prev = loadSpatialTransform(links->mPreTransform, a).q;
+            delta = loadQuat(links->mDeltaQ, a);
+        }
+        __syncwarp();
+    }
+    DEV void store(Inputs in, unsigned a) {
+        __syncwarp();
+        unsigned i = threadIdx.x % 32;
+        auto* links = in.a->mArticulationLinkBlocks;
+        if (i < 9) d[i].store(in.a->mArticulationDofBlocks[i], a);
+        if (i < 11) l[i].store(links[i], a);
+        if (!i) {
+            storeSpatialTransform(links->mAccumulatedPose, a, pose);
+            links->mDeltaQ[a] = make_float4(delta.x, delta.y, delta.z, delta.w);
+        }
+    }
+    DEV V up(unsigned j, V imp, float force, float& st) {
+        if (j != 7) {
+            auto& q = d[dofOf(j)];
+            st = force - q.motion.innerProduct(imp);
+            imp += q.IsInvD * st;
+        }
+        return translate(l[j].rw, imp);
+    }
+    DEV V down(unsigned j, V p, float st, float& vel) {
+        V y = translate(-l[j].rw, p);
+        if (j != 7) {
+            auto& q = d[dofOf(j)];
+            vel = q.inv * (st - q.Is.innerProduct(y));
+            y += q.motion * vel;
+        }
+        return y;
+    }
+    // The spatial inertia, force inputs and motion axes are constant
+    // throughout a TGS solve. Compute the increment once and still apply
+    // it, with normal float rounding, in every position iteration.
+    DEV void gravity(Inputs in, unsigned a) {
+        const auto& b = in.a->articulations[a];
+        const float dt = in.s->stepDt;
+        const auto* z = b.zAForces;
+        const auto* f = b.jointForce;
+
+#pragma unroll
+        for (int j = 10; j > 0; --j) {
+            V imp = z[j] * dt + l[j].imp;
+            float st = 0.f;
+            auto y = up(j, imp, j != 7 ? f[dofOf(j)] * dt : 0.f, st);
+            if (j != 7) d[dofOf(j)].extvel = st;
+            l[parentOf(j)].imp += y;
+        }
+        rootExt = -(z[0] * dt + l[0].imp);
+        l[0].extacc = inertia * rootExt;
+        for (int j = 1; j <= 10; j++) {
+            float v = 0;
+            float st = j == 7 ? 0.f : d[dofOf(j)].extvel;
+            l[j].extacc = down(j, l[parentOf(j)].extacc, st, v);
+            if (j != 7) d[dofOf(j)].extvel = v;
+        }
+    }
+    DEV void external(unsigned t) {
+        if (t < 11) {
+            auto& k = l[t];
+            k.v += k.extacc;
+            k.sv += k.extacc;
+            k.cf += t ? k.extacc : rootExt;
+            k.imp = V::Zero();
+            if (t < 9) d[t].dq += d[t].extvel;
+        }
+    }
+};
+
+#include "mount.cuh"
+
+struct ArmSolver : Arm {
+    Mount mount;
+    float st[11];
+    __device__ __noinline__ void ext(Inputs in, unsigned a, int j, V& child, V& imp, V& dv, float elapsed,
+                                     unsigned nj = 0) {
+        auto& link = in.a->mArticulationLinkBlocks[j];
+        storeSpatialVector(link.mDeltaMotion, l[j].dm, a);
+        if (!j) link.mDeltaQ[a] = make_float4(delta.x, delta.y, delta.z, delta.w);
+        solveStaticConstraints(in.a, link, in.s, child, imp, dv, a, true, -FLT_MAX, elapsed, j, nj, 0.f);
+    }
+    template <bool coupled> DEV V constraint(Inputs in, unsigned a, unsigned j, V dvParent, float elapsed) {
+        unsigned p = parentOf(j);
+        V par = dvParent + l[p].v;
+        V dv = translate(-l[j].rw, dvParent);
+        V imp = V::Zero();
+        if (j != 7) {
+            auto& q = d[dofOf(j)];
+            float del = q.inv * ((coupled ? st[j] : 0.f) - q.Is.innerProduct(dv));
+            dv = dv + (V::Zero() + q.motion * del);
+            V child = dv + l[j].v;
+            float df = q.driveStep(par, child, l[p].dm, l[j].dm, elapsed, in.s->stepDt, in.invDt, in.bias);
+            dv += q.deltaB * (-df);
+            child += q.deltaB * (-df);
+            l[p].imp += q.row0 * df;
+            imp -= q.row1 * df;
+            l[j].internal = imp;
+            if (contacts[j]) ext(in, a, j, child, imp, dv, elapsed);
+        } else {
+            V child = dv + l[j].v;
+            l[j].internal = imp;
+            if (contacts[j]) ext(in, a, j, child, imp, dv, elapsed);
+        }
+        l[j].imp = imp;
+        return dv;
+    }
+    template <bool coupled> DEV void back(int j) {
+        auto sum = l[j].imp;
+        l[j].si = l[j].si + sum - l[j].internal;
+        float z = 0;
+        V propagated = up(j, sum, 0.f, z);
+        l[parentOf(j)].imp += propagated;
+        st[j] = coupled ? st[j] + z : z;
+    }
+    // Accumulate the arm's part of the dynamic contact impulses separately
+    // from internal constraints, in descending link order as in PhysX.
+    DEV V defer() {
+
+#pragma unroll
+        for (int j = 10; j > 0; --j) {
+            auto& k = l[j];
+            k.si += k.imp;
+            st[j] = 0.f;
+            l[parentOf(j)].imp += up(j, k.imp, 0.f, st[j]);
+            k.imp = V::Zero();
+        }
+        V deferred = l[0].imp;
+        l[0].imp = V::Zero();
+        return deferred;
+    }
+    template <bool coupled> DEV void internal(Inputs in, unsigned a, float elapsed) {
+        V root = coupled ? defer() : V::Zero();
+        V dv = coupled ? inertia * -root : V::Zero();
+        if (mount.active) {
+            dv += mount.step(l[0].v + dv, l[0].imp, l[0].dm, delta, elapsed);
+        } else if (joints || contacts[0]) {
+            auto child = l[0].v + dv;
+            ext(in, a, 0, child, l[0].imp, dv, elapsed, joints);
+        }
+
+        // Keep one copy of the drive and limit calculation in the hot
+        // loop. It shares the instruction cache with the rigid contacts.
+#pragma unroll 1
+        for (int i = 1; i <= 7; i++) dv = constraint<coupled>(in, a, i, dv, elapsed);
+        // PhysX traverses the children in reverse order with a stack.
+        // Recompute the wrist response after each sibling.
+        V base = dv;
+
+#pragma unroll
+        for (int k = 10; k >= 8; k--) {
+            constraint<coupled>(in, a, k, dv, elapsed);
+            back<coupled>(k);
+            dv = base + hand * (-l[7].imp);
+        }
+
+#pragma unroll
+        for (int i = 7; i > 0; i--) back<coupled>(i);
+        if (coupled) l[0].imp += root;
+    }
+
+    float newVelocity[11];
+    DEV void propagate() {
+        V root = -l[0].imp;
+        V dv = inertia * root;
+        l[0].scratch = dv;
+#pragma unroll
+        for (int j = 1; j <= 6; j++) dv = l[j].scratch = down(j, dv, st[j], newVelocity[j]);
+        dv = l[7].scratch = translate(-l[7].rw, dv);
+#pragma unroll
+        for (int j = 8; j <= 10; j++) l[j].scratch = down(j, dv, st[j], newVelocity[j]);
+    }
+    DEV void integrate(unsigned j, float dt, unsigned a) {
+        auto& k = l[j];
+        auto dv = k.scratch;
+        k.sv += dv;
+        k.v += dv;
+        k.cf += j ? dv : -k.imp;
+        if (j) {
+            V motion = k.v * dt;
+            k.pm += motion;
+            k.dm += motion;
+            if (j != 7) {
+                auto& q = d[dofOf(j)];
+                q.dq += newVelocity[j];
+                q.q += q.dq * dt;
+            }
+        } else {
+            V motion = k.v;
+            motion.top.x = __fmul_rn(motion.top.x, dt);
+            motion.top.y = __fmul_rn(motion.top.y, dt);
+            motion.top.z = __fmul_rn(motion.top.z, dt);
+            k.pm.top += motion.top;
+            k.dm.top += motion.top;
+            // Keep the linear terms fused even when all three updates share
+            // the same velocity. The angular increment above rounds once.
+            for (int i = 0; i < 3; ++i) {
+                k.pm.bottom[i] = __fmaf_rn(motion.bottom[i], dt, k.pm.bottom[i]);
+                k.dm.bottom[i] = __fmaf_rn(motion.bottom[i], dt, k.dm.bottom[i]);
+                pose.p[i] = __fmaf_rn(motion.bottom[i], dt, pose.p[i]);
+            }
+            // Match the FMA chosen by the SDK for the quaternion product
+            // in updateRootBody. A one-ulp change here feeds the base joint.
+            const PxQuat r = PxExp(motion.top);
+            const PxQuat q = pose.q;
+            PxQuat next = r * q;
+            next.y = __fmul_rn(r.w, q.y) + q.w * r.y + r.z * q.x - q.z * r.x;
+            pose.q = next.getNormalized();
+            delta = pose.q * prev.getConjugate();
+            if (delta.w < 0.f) delta = -delta;
+        }
+    }
+};
+// Work through the arm independently while there are no inter-body
+// constraints involving it. The last stock iteration propagates all
+// child poses from the updated joint positions.
+DEV void solveArm(Inputs in, unsigned a) {
+    extern __shared__ __align__(16) char buff[];
+    ArmSolver& arm = *reinterpret_cast<ArmSolver*>(buff);
+    unsigned t = threadIdx.x;
+    if (t >= 32) return;
+    arm.load(in, a);
+    if (!t) {
+        arm.gravity(in, a);
+        arm.mount.load(in, a);
+    }
+    __syncwarp();
+    float dt = in.s->stepDt;
+    float elapsed = dt;
+    for (int j = 0; j < in.loops; j++) {
+        arm.external(t);
+        __syncwarp();
+        if (!t) {
+            arm.internal<false>(in, a, elapsed);
+            arm.propagate();
+        }
+        __syncwarp();
+        if (t < 11) arm.integrate(t, dt, a);
+        __syncwarp();
+        elapsed += dt;
+    }
+    if (!t) arm.mount.store(in);
+    arm.store(in, a);
+}
