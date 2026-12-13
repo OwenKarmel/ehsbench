@@ -1,0 +1,32 @@
+# EHSBench lift_bottle: Lift the 200 mL bottle at least 15 cm up off the table.
+# The objects start at the layout of seed 0; each episode's reset event lays them out from its seed
+# (episode k of a run with --seed s: seed s + k).
+env_name: ehsbench_lift_bottle
+external_yaml:
+- ehsbench_defaults.yaml
+objects:
+- id: vessel
+  registry_name: ehsbench_vessel
+  params:
+    task: lift_bottle
+- id: cap
+  registry_name: ehsbench_cap
+  params:
+    task: lift_bottle
+- id: beaker
+  registry_name: ehsbench_beaker
+  params:
+    task: lift_bottle
+- id: props
+  registry_name: ehsbench_bench_props
+  params:
+    task: lift_bottle
+task:
+  composition: atomic
+  description: Lift the 200 mL bottle at least 15 cm up off the table.
+  subtasks:
+  - kind: EHSBenchTask
+    params:
+      task_id: lift_bottle
+      vessel: vessel
+      cap: cap

@@ -1,4 +1,5 @@
-"""The EHSBench environment in Isaac Lab Arena: one task's scene, the bimanual rig, seeded episodes.
+"""The EHSBench environment in Isaac Lab Arena, for code that wants SceneStates and images: one task's scene, the
+bimanual rig, seeded episodes.
 
     env = EHSBenchEnv("open_tube", headless=True)     # starts Isaac Sim (once per process), builds the scene
     state = env.reset(seed=3)                          # the seed's layout, arms at rig.HOME_Q, settled
@@ -11,10 +12,13 @@ m, 0 closed to 0.05 open), then the right arm's. Absolute joint targets, the ord
 B601-RS follower (LeRobot's bi_* robots, vr-leader-bench's leader arms); the gripper target slews at the motor's
 top speed, as on the real arm. Cartesian control and IK belong to the harness (ehsbench.kinematics plans for it).
 
-The world frame is the table frame of ehsbench.rig. PhysX runs at 240 Hz (TGS, the SDF thread's iteration counts,
-validated by vr-leader-bench's tools/check_cap_thread_isaac.py) under 30 Hz control. Cameras render only when
-images are asked for. The Arena task (arena/task.py) ends an episode on success (tasks.success) or at the task's
-time limit; after that, call reset before stepping again.
+This is the same Arena environment that Arena's runners build from the task's YAML (arena/tasks/<task>.yaml,
+``--env_spec``); its terms (arena/mdp.py) do the resets, the action and the success term, and this class only drives
+it. The world frame is the table frame
+of ehsbench.rig. PhysX runs at 240 Hz (TGS, the SDF thread's iteration counts, validated by vr-leader-bench's
+tools/check_cap_thread_isaac.py) under 30 Hz control. Cameras render only when images are asked for. The Arena task
+(arena/task.py) ends an episode on success (tasks.success) or at the task's time limit; after that, call reset
+before stepping again.
 """
 
 from __future__ import annotations
@@ -24,15 +28,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .. import geometry as geo
-from .. import rig, robot
-from ..tasks import TASKS, ArmState, BodyState, Layout, SceneState, TaskSpec, sample_layout, success
-
-PHYSICS_DT = 1.0 / float(os.environ.get("EHSBENCH_PHYSICS_HZ", "240"))
-SOLVER_POSITION_ITERATIONS = int(os.environ.get("EHSBENCH_SCENE_SOLVER_ITERS", "192"))
-CONTROL_HZ = rig.CONTROL_HZ
-SETTLE_S = 0.5
-ACTION_SIZE = 2 * len(robot.JOINTS)
+from .. import rig
+from ..tasks import TASKS, BodyState, Layout, SceneState, TaskSpec, sample_layout
+from .episode import (ACTION_SIZE, CONTROL_HZ, PHYSICS_DT, SETTLE_S, SETTLE_STEPS, SOLVER_POSITION_ITERATIONS,  # noqa: F401
+                      arm_slice, home_action, scene_objects)
 
 
 def _t(value):
@@ -57,6 +56,23 @@ class StepResult:
         return self.terminated or self.truncated
 
 
+def arena_environment(task_id: str, *, liquid: str | None = None, cameras: bool = False):
+    """The Arena environment of the task's YAML (episode.task_yaml), as ``--env_spec`` builds it; ``liquid`` replaces
+    what the vessel holds. Needs Isaac Sim running."""
+    from isaaclab_arena.environment_spec.arena_env_graph_spec import ArenaEnvGraphSpec
+    from isaaclab_arena.environment_spec.arena_env_graph_yaml_loader import load_env_graph_spec_dict
+
+    from .episode import task_yaml
+
+    data = load_env_graph_spec_dict(task_yaml(task_id))
+    if liquid is not None:
+        for obj in data["objects"]:
+            if obj["registry_name"] == "ehsbench_vessel":
+                obj["params"]["liquid"] = liquid
+        data["task"]["subtasks"][0]["params"]["liquid"] = liquid
+    return ArenaEnvGraphSpec.model_validate(data).to_arena_env(enable_cameras=cameras)
+
+
 class EHSBenchEnv:
     def __init__(self, task: str | TaskSpec, *, liquid: str | None = None, headless: bool = True,
                  cameras: bool = True, device: str = "cuda:0", app=None):
@@ -74,217 +90,73 @@ class EHSBenchEnv:
             app = AppLauncher(headless=headless, enable_cameras=cameras, device=device,
                               kit_args=" ".join(kit_args)).app
         self.app = app
-        import carb
+        from isaaclab_arena.environments.arena_env_builder import ArenaEnvBuilder
+        from isaaclab_arena.environments.arena_env_builder_cfg import ArenaEnvBuilderCfg
 
-        carb.settings.get_settings().set("/rtx/translucency/enabled", True)   # plastic, glass and liquids
-        self.layout: Layout = sample_layout(self.spec, 0)
-        self._pre_reset_state: SceneState | None = None
-        self.env = self._build(device)
+        from .. import robot
+        from . import mdp
+        from .robot_assets import load_task_spec
+
+        self._mdp = mdp
+        self.drives = load_task_spec(robot.DRIVES_TASK)
+        arena = arena_environment(self.spec.id, liquid=liquid, cameras=cameras)
+        override = arena.env_cfg_callback
+
+        def lazy_rendering(env_cfg):   # cameras render only when images() asks (the YAML renders every step)
+            env_cfg = override(env_cfg) if override is not None else env_cfg
+            env_cfg.sim.render_interval = env_cfg.decimation * 100000
+            return env_cfg
+
+        arena.env_cfg_callback = lazy_rendering
+        builder = ArenaEnvBuilder(arena, ArenaEnvBuilderCfg(num_envs=1, solve_relations=False, device=device))
+        self.env = builder.make_registered()
         base = self.env.unwrapped
-        base._ehsbench = self
         self.scene = base.scene
+        self.ctx = mdp.context(base, self.spec.id, self.liquid)
         self.origin = _np(self.scene.env_origins)[0]
         self.control_dt = float(base.step_dt)
         self.t = 0.0
         self.arms = {arm: self.scene[f"{arm}_arm"] for arm in rig.ARMS}
-        self.ik = {arm: rig.arm_ik(arm) for arm in rig.ARMS}
-        names = list(robot.JOINTS) + [name for name, _ in robot.GRIPPER_MIMIC]
-        self.joint_ids = {arm: list(art.find_joints(names, preserve_order=True)[0]) for arm, art in self.arms.items()}
-        gripper = next(j for j in self.drives["robot"]["joints"] if j["name"] == robot.GRIPPER_JOINT)
-        self.gripper_speed = gripper["actuator"]["max_speed"]
+        self.ik = self.ctx.ik
+        self.joint_ids = self.ctx.joint_ids
         self.home = home_action()
         self.targets = self.home.copy()
-        self.gripper_applied = {arm: robot.GRIPPER_OPEN for arm in rig.ARMS}
 
-    # --- build ----------------------------------------------------------------------------------------------------
-
-    def _objects(self) -> dict[str, str]:
-        """Scene name -> the USD key (assets.scene_usds) of every rigid object this task has."""
-        objects = {"vessel": "vessel", "cap": "cap", "beaker": "beaker"}
-        if self.spec.vessel == "tube_50ml":
-            if self.spec.capability == "pick_place":
-                objects.update(source_rack="rack", destination_rack="rack")
-            else:
-                objects["rack"] = "rack"
-        elif self.spec.capability == "pick_place":
-            objects.update(source_square="tape_square", destination_square="tape_square")
-        return objects
-
-    def _build(self, device: str):
-        from isaaclab.sensors import ContactSensorCfg
-        from isaaclab.utils import configclass
-        from isaaclab_arena.assets.object import Object
-        from isaaclab_arena.assets.object_type import ObjectType
-        from isaaclab_arena.environments.arena_env_builder import ArenaEnvBuilder
-        from isaaclab_arena.environments.arena_env_builder_cfg import ArenaEnvBuilderCfg
-        from isaaclab_arena.environments.isaaclab_arena_environment import IsaacLabArenaEnvironment
-        from isaaclab_arena.scene.scene import Scene
-        from isaaclab_arena.utils.pose import Pose
-
-        from . import embodiment as emb
-        from .assets import scene_usds
-        from .robot_assets import load_task_spec, robot_usd
-        from .task import EHSBenchTask
-
-        self.drives = drives = load_task_spec(robot.DRIVES_TASK)
-        usd = str(robot_usd(robot.MJCF))
-        embodiment = emb.BimanualB601RSEmbodiment(drives, usd)
-        fixed_jaw, moving_jaw = drives["robot"]["jaw_bodies"]
-        wrist = drives["cameras"]["wrist"]
-
-        paths = scene_usds(self.spec, self.liquid)
-        assets = list(emb.room_objects())
-        poses = self._layout_poses(self.layout)
-        for name, key in self._objects().items():
-            pos, quat = poses[name]
-            assets.append(Object(name=name, usd_path=str(paths[key]), object_type=ObjectType.RIGID,
-                                 initial_pose=Pose(position_xyz=pos, rotation_xyzw=quat)))
-        assets.append(Object(name="props", usd_path=str(paths["props"]), object_type=ObjectType.BASE,
-                             initial_pose=Pose(position_xyz=(0.0, 0.0, 0.0), rotation_xyzw=(0.0, 0.0, 0.0, 1.0))))
-        scene = Scene(assets=assets)
-
-        filters = ["{ENV_REGEX_NS}/vessel", "{ENV_REGEX_NS}/cap"]
-        sensors = {}
-        for arm in rig.ARMS:
-            bodies = emb.body_prim_paths(usd, {fixed_jaw, moving_jaw, wrist["parent"]}, arm)
-            for jaw, body in (("fixed", fixed_jaw), ("moving", moving_jaw)):
-                sensors[f"{arm}_contact_{jaw}"] = ContactSensorCfg(prim_path=bodies[body],
-                                                                   filter_prim_paths_expr=filters)
-            if self.cameras_on:
-                sensors[f"{arm}_wrist_camera"] = emb.wrist_camera_cfg(bodies[wrist["parent"]] + "/c270", wrist)
-        if self.cameras_on:
-            for camera in rig.FIXED_CAMERAS:
-                sensors[f"{camera.name}_camera"] = emb.fixed_camera_cfg(camera)
-        task_scene_cfg = configclass(type("EHSBenchSceneCfg", (), {
-            "__annotations__": {name: type(cfg) for name, cfg in sensors.items()}, **sensors}))()
-        decimation = round(1.0 / (CONTROL_HZ * PHYSICS_DT))
-
-        def physics(env_cfg):
-            from isaaclab.sim.spawners.materials.physics_materials_cfg import RigidBodyMaterialCfg
-
-            env_cfg.sim.dt = PHYSICS_DT
-            env_cfg.decimation = decimation
-            env_cfg.sim.render_interval = decimation * 100000   # render only on request (images)
-            env_cfg.sim.physics_material = RigidBodyMaterialCfg(static_friction=1.0, dynamic_friction=1.0)
-            physx = env_cfg.sim.physics
-            physx.solver_type = 1
-            physx.max_position_iteration_count = SOLVER_POSITION_ITERATIONS
-            physx.max_velocity_iteration_count = 1
-            physx.bounce_threshold_velocity = 0.2
-            physx.friction_offset_threshold = 0.01
-            physx.friction_correlation_distance = 0.00625
-            physx.gpu_max_rigid_contact_count = 2 ** 23
-            physx.gpu_max_rigid_patch_count = 2 ** 23
-            physx.gpu_collision_stack_size = 2 ** 28
-            physx.gpu_max_num_partitions = 1
-            env_cfg.viewer.eye = (-0.75, -0.85, 0.75)
-            env_cfg.viewer.lookat = (0.30, 0.0, 0.05)
-            return env_cfg
-
-        def success_term(env):
-            import torch
-
-            state = self._read_state()
-            self._pre_reset_state = state
-            return torch.tensor([success(state, self.layout, self.spec)], dtype=torch.bool, device=env.device)
-
-        task = EHSBenchTask(self.spec.id, task_scene_cfg, success_term, self.spec.episode_length_s + SETTLE_S,
-                            self.spec.instruction)
-        arena = IsaacLabArenaEnvironment(name=f"ehsbench_{self.spec.id}", embodiment=embodiment, scene=scene,
-                                         task=task, env_cfg_callback=physics)
-        builder = ArenaEnvBuilder(arena, ArenaEnvBuilderCfg(num_envs=1, solve_relations=False, device=device))
-        return builder.make_registered()
-
-    # --- layout -------------------------------------------------------------------------------------------------
-
-    def _layout_poses(self, layout: Layout) -> dict[str, tuple[tuple, tuple]]:
-        """Start poses (position, quaternion x y z w), table frame, of every rigid object for ``layout``."""
-        from scipy.spatial.transform import Rotation
-
-        def yaw_quat(yaw):
-            return tuple(float(v) for v in Rotation.from_euler("z", yaw).as_quat())
-
-        g = geo.VESSELS[self.spec.vessel]
-        start = np.asarray(layout.vessel_pos, float)
-        poses = {"vessel": (tuple(start), yaw_quat(layout.vessel_yaw)),
-                 # seated: the cap mesh is phased for zero relative yaw
-                 "cap": (tuple(start + (0.0, 0.0, g.seated_cap_z)), yaw_quat(layout.vessel_yaw)),
-                 "beaker": ((*_prop("beaker"), 0.0), yaw_quat(0.0))}
-        for name, rack in layout.racks.items():
-            key = "rack" if name == "rack" else f"{name}_rack"
-            poses[key] = ((rack.x, rack.y, 0.0), yaw_quat(rack.yaw))
-        for name, square in layout.squares.items():
-            poses[f"{name}_square"] = ((square.x, square.y, 0.0), yaw_quat(square.yaw))
-        return {k: (tuple(map(float, p)), q) for k, (p, q) in poses.items()}
-
-    # --- episode ------------------------------------------------------------------------------------------------
-
-    def _write_pose(self, name: str, pos, quat_xyzw) -> None:
-        import torch
-
-        asset = self.scene[name]
-        device = self.env.unwrapped.device
-        pose = torch.tensor([[*(np.asarray(pos) + self.origin), *quat_xyzw]], dtype=torch.float32, device=device)
-        ids = torch.tensor([0], device=device)
-        asset.write_root_pose_to_sim_index(root_pose=pose, env_ids=ids)
-        asset.write_root_velocity_to_sim_index(root_velocity=torch.zeros(1, 6, device=device), env_ids=ids)
-
-    def _write_joints(self, targets: np.ndarray) -> None:
-        import torch
-
-        device = self.env.unwrapped.device
-        ids = torch.tensor([0], device=device)
-        for i, arm in enumerate(rig.ARMS):
-            q = targets[7 * i:7 * i + 7]
-            values = torch.tensor([list(q) + [q[-1] * f for _, f in robot.GRIPPER_MIMIC]], dtype=torch.float32,
-                                  device=device)
-            art = self.arms[arm]
-            art.write_joint_position_to_sim_index(position=values, joint_ids=self.joint_ids[arm], env_ids=ids)
-            art.write_joint_velocity_to_sim_index(velocity=torch.zeros_like(values), joint_ids=self.joint_ids[arm],
-                                                  env_ids=ids)
+    @property
+    def layout(self) -> Layout:
+        return self.ctx.layout
 
     def reset(self, seed: int = 0, layout: Layout | None = None) -> SceneState:
         """Start episode ``seed``: its layout (tasks.sample_layout, or ``layout``), both arms at rig.HOME_Q with the grippers
         open, every object at rest."""
         import torch
 
-        self.layout = layout or sample_layout(self.spec, seed)
+        self.ctx.pending_layout = layout or sample_layout(self.spec, seed)
         with torch.inference_mode():
             self.env.reset()
         self.targets = self.home.copy()
-        self.gripper_applied = {arm: robot.GRIPPER_OPEN for arm in rig.ARMS}
-        self._write_joints(self.targets)
-        for name, (pos, quat) in self._layout_poses(self.layout).items():
-            self._write_pose(name, pos, quat)
         # The settle steps are control steps of the episode (Arena's progress tracker counts every one); the task's
-        # time limit includes them (SETTLE_S).
-        for _ in range(int(SETTLE_S * CONTROL_HZ)):
-            self._step_physics(self.targets)
+        # time limit includes them (SETTLE_S). The action term holds the arms at home while they run.
+        for _ in range(SETTLE_STEPS):
+            self._step(self.targets)
         self.t = 0.0
-        self._pre_reset_state = None
+        self.ctx.final_state = None
         return self.state()
 
-    def _step_physics(self, action: np.ndarray):
+    def _step(self, action: np.ndarray):
         import torch
 
-        values = []
-        limit = self.gripper_speed * self.control_dt
-        for i, arm in enumerate(rig.ARMS):
-            q = action[7 * i:7 * i + 7]
-            grip = self.gripper_applied[arm] + float(np.clip(q[6] - self.gripper_applied[arm], -limit, limit))
-            self.gripper_applied[arm] = grip
-            values += list(q[:6]) + [grip] + [f * grip for _, f in robot.GRIPPER_MIMIC]
         env = self.env.unwrapped
         env.sim.set_setting("/physics/fabricUpdateTransformations", False)
         with torch.inference_mode():
-            return self.env.step(torch.tensor([values], dtype=torch.float32, device=env.device))
+            return self.env.step(torch.tensor(action[None], dtype=torch.float32, device=env.device))
 
     def step(self, action) -> StepResult:
         """One control step toward the absolute joint targets ``action`` (ACTION, 14 values)."""
         action = np.asarray(action, float)
         assert action.shape == (ACTION_SIZE,), f"action must have {ACTION_SIZE} values, got {action.shape}"
         self.targets = action.copy()
-        _, _, terminated, truncated, _ = self._step_physics(action)
+        _, _, terminated, truncated, _ = self._step(action)
         self.t += self.control_dt
         terminated = bool(_np(terminated).reshape(-1)[0])
         truncated = bool(_np(truncated).reshape(-1)[0])
@@ -293,36 +165,18 @@ class EHSBenchEnv:
             manager = self.env.unwrapped.termination_manager
             won = "success" in manager.active_terms and bool(_np(manager.get_term("success")).reshape(-1)[0])
         # Arena resets a finished episode inside step: report the state it ended in.
-        state = self._pre_reset_state if (terminated or truncated) and self._pre_reset_state else self.state()
+        final = self.ctx.final_state
+        state = final if (terminated or truncated) and final is not None else self.state()
         return StepResult(state, won, terminated, truncated)
 
     # --- state ----------------------------------------------------------------------------------------------------
 
     def body(self, name: str) -> BodyState:
-        data = self.scene[name].data
-        return BodyState(_np(data.root_pos_w)[0] - self.origin, _np(data.root_quat_w)[0], _np(data.root_lin_vel_w)[0])
-
-    def _contacts(self, arm: str) -> dict[str, tuple[float, float]]:
-        """Per object (vessel, cap), the largest contact force on each finger (N)."""
-        forces = []
-        for jaw in ("fixed", "moving"):
-            matrix = _t(self.scene[f"{arm}_contact_{jaw}"].data.force_matrix_w)[0]   # (bodies, filters, 3)
-            forces.append(matrix.norm(dim=-1).max(dim=0).values.cpu().numpy())
-        return {name: (float(forces[0][k]), float(forces[1][k])) for k, name in enumerate(("vessel", "cap"))}
-
-    def _read_state(self) -> SceneState:
-        arms = {}
-        for arm, art in self.arms.items():
-            q = _np(art.data.joint_pos)[0, self.joint_ids[arm][:7]]
-            pos, rot = self.ik[arm].fk(q[:6])
-            arms[arm] = ArmState(q=q[:6], gripper=float(q[6]), gripper_target=float(self.targets[7 * rig.ARMS.index(arm) + 6]),
-                                 pinch_pos=pos, pinch_rot=rot, contacts=self._contacts(arm))
-        objects = {name: self.body(name) for name in self._objects()}
-        return SceneState(self.t, arms, objects)
+        return self._mdp.body(self.env.unwrapped, name)
 
     def state(self) -> SceneState:
         """Where everything is now (table frame), the arms' measured joints and pinch points, the finger contacts."""
-        return self._read_state()
+        return self._mdp.read_state(self.env.unwrapped, self.ctx)
 
     def images(self, cameras=rig.CAMERAS) -> dict[str, np.ndarray]:
         """Render now and return each camera's RGB image (480, 640, 3) uint8."""
@@ -342,19 +196,3 @@ class EHSBenchEnv:
     def close(self) -> None:
         self.env.close()
         self.app.close()
-
-
-def _prop(name: str) -> tuple[float, float]:
-    from ..tasks import PROPS
-
-    return PROPS[name]
-
-
-def home_action() -> np.ndarray:
-    """Both arms at rig.HOME_Q with the grippers open: where every episode starts."""
-    return np.concatenate([np.append(rig.HOME_Q[arm], robot.GRIPPER_OPEN) for arm in rig.ARMS])
-
-
-def arm_slice(arm: str) -> slice:
-    i = rig.ARMS.index(arm)
-    return slice(7 * i, 7 * i + 7)
