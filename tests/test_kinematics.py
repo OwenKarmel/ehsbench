@@ -70,3 +70,24 @@ def test_batched_jacobian_is_exact_for_arbitrary_joint_angles(ik):
         np.testing.assert_array_equal(ik.fk(np.append(q, 0.04))[0], site)
     with pytest.raises(ValueError):
         ik.fk([0.5])
+
+
+@pytest.mark.parametrize("iterations", [8, 9, 10, 300, 301, 100_001])
+def test_repeated_inverse_kinematics_preserves_cycle_phase(monkeypatch, iterations):
+    solver = ArmIK()
+    calls = []
+
+    def frames(q):
+        calls.append(q.copy())
+        # The step clamp makes the exact sequence 0, 0.2, 0, 0.2, ...
+        x = -1.0 if q[0] == 0 else 1.0
+        return {}, [], (np.array([x, 0, 0]), np.eye(3))
+
+    monkeypatch.setattr(solver, "_frames", frames)
+    monkeypatch.setattr(solver, "_jacobian", lambda *_: np.eye(6))
+    start = READY.copy()
+    start[0] = 0
+    result, _, _ = solver.solve(np.zeros(3), np.eye(3), start, iters=iterations)
+    start[0] = 0.2 if iterations % 2 else 0
+    np.testing.assert_array_equal(result, start)
+    assert len(calls) <= 11

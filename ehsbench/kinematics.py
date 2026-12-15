@@ -163,7 +163,24 @@ class ArmIK:
         qpos = np.clip(np.asarray(start, float), self.low, self.high)
         target_pos = np.asarray(target_pos, float)
         damping = 1e-4 * np.eye(6)
-        for _ in range(iters):
+        history = {}
+        path = []
+        for i in range(iters):
+            # Unreachable targets can get stuck at a stop or in a short
+            # cycle. From identical bits the deterministic update repeats,
+            # so return the same phase the full iteration budget would give.
+            if i >= 8:
+                key = qpos.tobytes()
+                if key in history:
+                    first = history[key]
+                    period = len(path) - first
+                    qpos = path[first + (iters - i) % period]
+                    break
+                if len(path) == 512:
+                    history.clear()
+                    path.clear()
+                history[key] = len(path)
+                path.append(qpos)
             # Both the error and the Jacobian use this same chain evaluation.
             _, hinges, (pos, rot) = self._frames(qpos)
             rot_error = 0.5 * _cross_rows(rot.T, target_rot.T).sum(axis=0)
