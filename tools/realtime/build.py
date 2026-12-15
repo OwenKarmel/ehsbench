@@ -123,7 +123,7 @@ def headers(src: Path, build: Path):
     (build / "sdk.inl").write_text(includes)
 
 
-def compile_all(repo: Path, cuda: Path, build: Path, arch: str):
+def compile_all(repo: Path, cuda: Path, build: Path, arch: str, tests: bool = False):
     revision = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
     if revision != PHYSX:
         raise ValueError(f"Expected PhysX {PHYSX}, got {revision}")
@@ -136,13 +136,22 @@ def compile_all(repo: Path, cuda: Path, build: Path, arch: str):
     for name in ("PhysXArticulationGpu", "PhysXNarrowphaseGpu", "PhysXSolverGpu"):
         cmake = (src / f"compiler/cmakegpu/{name}.cmake").read_text()
         inc.update(src / p for p in re.findall(r"PRIVATE \$\{PHYSX_SOURCE_DIR\}/(\S+)", cmake))
+    options = [nvcc, "-std=c++17", f"-arch={arch}", "--use_fast_math", "-lineinfo", "-DNDEBUG", "-D_CONSOLE",
+               "-DPX_PHYSX_STATIC_LIB", "-DPX_PHYSX_GPU_STATIC", f"-I{build}", f"-I{src.parent / 'include'}",
+               *(f"-I{p}" for p in sorted(inc))]
     for name in ("mesh", "solver", "midphase"):
         print(f"Compiling {name} for {arch}", flush=True)
-        run(nvcc, "-std=c++17", f"-arch={arch}", "--use_fast_math", "-lineinfo", "-DNDEBUG", "-D_CONSOLE",
-            "-DPX_PHYSX_STATIC_LIB", "-DPX_PHYSX_GPU_STATIC", f"-I{build}", f"-I{src.parent / 'include'}",
-            *(f"-I{p}" for p in sorted(inc)), "-cubin", ROOT / f"{name}.cu", "-o", build / f"{name}.cubin")
+        run(*options, "-cubin", ROOT / f"{name}.cu", "-o", build / f"{name}.cubin")
+    # The toolkit stub provides the driver ABI at link time. At runtime
+    # the system loads the host's libcuda.so.1. This also permits CPU-only builds.
+    driver = ["-ldl", f"-L{cuda / 'lib/stubs'}", "-lcuda"]
+    if tests:
+        test_dir = ROOT.parents[1] / "tests"
+        run(*options, f"-L{cuda / 'lib'}", test_dir / "correlation.cu", "-o", build / "test-correlation")
+        run("g++", "-std=c++17", f"-I{cuda / 'include'}", test_dir / "partition_graphs.cpp",
+            *driver, "-o", build / "test-partitions")
     run("g++", "-std=c++17", "-O3", "-fPIC", "-shared", f"-I{cuda / 'include'}", ROOT / "launch.cpp",
-        "-ldl", "-l:libcuda.so.1", "-o", build / "libehsbench.so")
+        *driver, "-o", build / "libehsbench.so")
     run("g++", "-std=c++17", "-O3", "-fPIC", "-shared", "-ffp-contract=off",
         ROOT / "ik.cpp", "-o", build / "libehsik.so")
 
@@ -155,6 +164,7 @@ def main():
     parser.add_argument("--out", type=Path, default=ROOT.parents[1] / ".cache/realtime")
     parser.add_argument("--arch", choices=("sm_120", "sm_89"), default="sm_120",
                         help="sm_120 for the RTX 5060 or sm_89 for Ada. Can cross-compile without the target GPU.")
+    parser.add_argument("--with-tests", action="store_true", help="Build the GPU differential tests too")
     args = parser.parse_args()
     cache = args.cache.resolve()
     cache.mkdir(exist_ok=True, parents=True)
@@ -162,9 +172,12 @@ def main():
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
-        compile_all(args.physx or get_physx(cache), args.cuda or get_cuda(cache), build, args.arch)
+        compile_all(args.physx or get_physx(cache), args.cuda or get_cuda(cache), build, args.arch, args.with_tests)
         (build / "architecture").write_text(args.arch + "\n")
-        for name in ("mesh.cubin", "solver.cubin", "midphase.cubin", "libehsbench.so", "libehsik.so", "architecture"):
+        outputs = ["mesh.cubin", "solver.cubin", "midphase.cubin", "libehsbench.so", "libehsik.so", "architecture"]
+        if args.with_tests:
+            outputs.extend(["test-correlation", "test-partitions"])
+        for name in outputs:
             os.replace(build / name, out / name)
         shutil.copy2(ROOT / "LICENSE-PhysX.txt", out)
     print(f"Built in {out}")

@@ -4,12 +4,9 @@
 
 #pragma nv_diag_suppress 20054
 
-// A native warp reduction on the sortable bit representation avoids a
-// series of shuffles. Compare the original floats when breaking ties.
+#include "minimum.cuh"
 __device__ __forceinline__ unsigned quickMin(float v, unsigned m, float& best) {
-    int i = __float_as_int((m & (1u << (threadIdx.x & 31))) ? v : FLT_MAX);
-    i = __reduce_min_sync(FULL_MASK, i ^ ((i >> 31) & 0x7fffffff));
-    best = __int_as_float(i ^ ((i >> 31) & 0x7fffffff));
+    best = warpMinimum(v, m);
     return __ffs(__ballot_sync(FULL_MASK, v == best) & m) - 1;
 }
 __device__ __forceinline__ unsigned quickMax(float v, unsigned m, float& best) {
@@ -383,15 +380,24 @@ extern "C" __global__ __launch_bounds__(32, 1) void reducePatches(MESH_ARGS) {
         if (!active) continue;
         unsigned n = patch[0].PointCount;
         if (lane < n) pts[lane] = patch[0].KeepPoints[lane];
-        while (active) {
-            unsigned w = __ffs(active) - 1;
-            unsigned m = __shfl_sync(FULL_MASK, mask, w);
-            PxVec4 pt = ws->pos[b][w * 32 + lane];
-            unsigned k = m;
-            if (k & (1u << lane)) pts[n + warpScanExclusive(k, lane)] = pt;
-            n += __popc(k);
-            active &= active - 1;
+        unsigned count = __popc(mask);
+        unsigned prefix = count;
+#pragma unroll
+        for (unsigned i = 1; i < 32; i <<= 1) {
+            unsigned before = __shfl_up_sync(FULL_MASK, prefix, i);
+            if (lane >= i) prefix += before;
         }
+        // At most six contacts survive each warp. Each lane here emits
+        // the ordered sequence from one source warp into its own range.
+        unsigned offset = n + prefix - count;
+#pragma unroll
+        for (int j = 0; j < 6; ++j) {
+            if (mask) {
+                pts[offset + j] = ws->pos[b][lane * 32 + __ffs(mask) - 1];
+                mask &= mask - 1;
+            }
+        }
+        n += __shfl_sync(FULL_MASK, prefix, 31);
         __syncwarp();
         reduceSelected(b == start, 0, n, normal, clusterBias, pts, patch);
         __syncwarp();

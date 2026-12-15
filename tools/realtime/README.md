@@ -4,7 +4,7 @@ The shared launcher supports Isaac Lab scripts that create their app with `AppLa
 
 ## Solver paths and validation
 
-The fused solver reads the iteration count, joint offsets, fixed links and parent links from PhysX. It can fuse a single partition with up to two floating articulations shaped as serial chains with optional terminal branches, limited single-axis joints and up to 14 links per articulation.
+The fused solver reads the iteration count, joint offsets, fixed links and parent links from PhysX. It can fuse a single partition with up to two floating articulations shaped as serial chains with optional terminal branches, limited single-axis joints and up to 14 links per articulation. For batched rigid-arm contacts, it checks remapped velocity slots and per-arm slab order before solving. Up to 20 contact entries can be processed across the two arms. Repeated slots, conflicting slab updates or other unsupported layouts select the ordinary solver or graph path.
 
 For articulated scenes with other constraint layouts, the adapter can submit each repeated TGS position iteration as a CUDA graph. It learns the iteration boundary from the original kernel stream. Partition solves and the articulation updates between them stay in order. After the final partition, two recognized kernel sequences allow rigid body and articulation updates to run concurrently. Both branches finish before the next iteration. Other recognized sequences run serially. PhysX still supplies all kernel parameters, friction settings, timestep values and partition indices. The graph contains no simulation results. Contact layouts can change at every step.
 
@@ -113,4 +113,17 @@ Validation applies to the tested trajectories and hardware. For new scenes or co
 
 The solver keeps the running impulse in registers while visiting a serial arm in the original order. Each joint's position error uses the same delta motions, computed in parallel before the serial solve. Fixed links have dedicated slots in the shared array. During a solve the per-arm shortcut for drive-only joints requires zero static, viscous and legacy friction, zero accumulated friction and no static contacts on any non-root link. All dynamic contacts, passive motion limits and mount constraints still run. Other arms keep the general friction and static contact evaluation.
 
-For up to 16 convex-mesh pairs, a block checks the candidate depths for each pair. If all entries are the SDK's empty sentinel, the manifold count is zero. The original ordered PhysX compaction and reduction run for every pair that might have a contact. Cached manifolds remain untouched.
+For up to 16 convex-mesh pairs, each uncached pair gets a block. At 128 or more candidates, a stable prefix sum compacts the triangles with contacts into up to 8,192 shared indices. Each patch starts at PhysX's deepest remaining triangle. A tie goes to the earliest warp lane and then to the earliest triangle within that lane. The block classifies triangles in parallel. Each patch has its own warp for reduction, with the same 32-triangle boundaries and retained contact lanes as the SDK. Unsupported counts and overflow use the original warp routine before any manifold is written. Cached manifolds remain untouched.
+
+For mesh-mesh contacts the adapter packs each warp's retained contacts into disjoint ranges in parallel. The prefix sum keeps warp and lane order and puts the previous batch's points first.
+
+### Testing the GPU routines
+
+Build with the optional test executables, then reserve the GPU before running them.
+
+```bash
+tools/realtime/docker.sh --build --with-tests
+tools/realtime/docker.sh --test-kernels
+```
+
+The contact test runs 1,024 pairs through both the pinned PhysX source and the accelerated kernel. It compares every emitted point, normal, separation, triangle index, manifold count and transform. Fixtures include identical depths, coincident points, sparse masks, curved surfaces, partial warps, the 8,192-triangle boundary and larger inputs. The graph test sends order-sensitive CUDA kernels through the real launch interceptor with changing arguments, partition counts and an unexpected launch. Repeat these checks and the fresh-process trajectory comparison when changing the compiler, GPU or adapter.

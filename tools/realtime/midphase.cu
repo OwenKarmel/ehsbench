@@ -285,25 +285,22 @@ extern "C" __global__ void orderTriangles(ConvexMeshPair* info, unsigned** indic
     }
 }
 
-// PhysX normally assigns a warp to each convex-mesh pair. Many pairs have
-// thousands of candidates and no contacts. Rule out the all-empty case with
-// the full block, keeping the SDK's ordered compaction for every other pair.
+// The original warp routine handles small pairs and any layout or count
+// outside the block routine's bounds. Both leave cached manifolds alone.
 #include "correlate.inl"
+#include "correlation.cuh"
 
 extern "C" __global__ void correlatePairs(CORRELATE_ARGS) {
     unsigned id = blockIdx.x;
     if (id >= numPairs) return;
     const auto& pair = pairs[id];
     if (pair.count == CONVEX_TRIMESH_CACHED) return;
-    if (pair.count >= 256) {
-        const auto* depths = *depthsPtr + pair.startIndex;
-        unsigned found = 0;
-        for (unsigned i = threadIdx.x + threadIdx.y * 32; i < pair.count; i += blockDim.y * 32)
-            found |= depths[i] != FLT_MAX;
-        if (!__syncthreads_or(found)) {
-            if (!threadIdx.x && !threadIdx.y) output[id].mNbManifolds = 0;
+    __shared__ __align__(16) char storage[sizeof(Dense)];
+    if (pair.count >= 128 && pair.count < (1u << 27) && blockDim.y == corWarps) {
+        unsigned start = pair.startIndex;
+        if (denseCorrelate(pair, *depthsPtr + start, *normalAndIndexPtr + start, *contactsPtr + start,
+                           tempConvexTriContacts, clusterBias, output, *reinterpret_cast<Dense*>(storage)))
             return;
-        }
     }
     if (threadIdx.y) return;
     __shared__ __align__(16) char scratch[sizeof(Scratch)];
