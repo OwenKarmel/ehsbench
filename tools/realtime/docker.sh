@@ -4,9 +4,11 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 image="${ARENA_IMAGE:-isaaclab_arena:a72262a0f1}"
-mkdir -p "$root/.cache"
+cache="${EHSBENCH_HOST_CACHE:-$root/.cache}"
+mkdir -p "$cache"
+cache="$(realpath "$cache")"
 args=(--rm --gpus all --shm-size=4g --no-healthcheck
-    -v "$root:/work/ehsbench:ro" -v "$root/.cache:/work/ehsbench/.cache"
+    -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache"
     -w /work/ehsbench -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/work/ehsbench
     -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID
     -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}")
@@ -14,6 +16,10 @@ if [[ ${1:-} == --build ]]; then
     shift
     exec docker run "${args[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp --entrypoint python \
         "$image" tools/realtime/build.py --cache .cache/realtime-build "$@"
+fi
+if [[ ${1:-} == --preflight ]]; then
+    shift
+    exec docker run "${args[@]}" --entrypoint python "$image" tools/realtime/preflight.py "$@"
 fi
 cmd=(tools/realtime/run.sh /bin/bash)
 if [[ ${1:-} == --baseline ]]; then

@@ -23,6 +23,13 @@ class Counts(NamedTuple):
     multi_partition_iterations: int
 
 
+def _verify_plugin(plugin: Path) -> None:
+    with plugin.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    if digest != PHYSX_GPU_SHA256:
+        raise RuntimeError(f"Unsupported GPU PhysX plugin {plugin} ({digest})")
+
+
 def _check_plugin() -> None:
     paths = set()
     for mapping in Path("/proc/self/maps").read_text().splitlines():
@@ -31,12 +38,25 @@ def _check_plugin() -> None:
             paths.add(Path(parts[5]))
     if len(paths) != 1:
         raise RuntimeError(f"Expected one loaded Isaac Sim GPU PhysX plugin, found {paths}")
-    plugin = paths.pop()
-    with plugin.open("rb") as f:
-        digest = hashlib.file_digest(f, "sha256").hexdigest()
-    if digest != PHYSX_GPU_SHA256:
-        raise RuntimeError(f"Unsupported GPU PhysX plugin {plugin} ({digest})")
+    _verify_plugin(paths.pop())
 
+
+def _check_architecture(directory: Path | str, capability: tuple[int, int]) -> None:
+    path = Path(directory) / "architecture"
+    # Builds made before the architecture manifest always targeted sm_120.
+    target = path.read_text().strip() if path.exists() else "sm_120"
+    actual = "sm_%d%d" % capability
+    if actual not in {"sm_120", "sm_89"}:
+        raise RuntimeError(f"Unsupported GPU {actual}. This adapter supports sm_89 and sm_120.")
+    if actual != target:
+        raise RuntimeError(f"Accelerator built for {target}, running on {actual}. Rebuild with --arch {actual}.")
+
+
+def _check_device(directory: Path | str, props) -> None:
+    _check_architecture(directory, (props.major, props.minor))
+    # This is the dynamic shared-memory request of the single-island solver.
+    if props.shared_memory_per_block_optin < 100352 or props.warp_size != 32:
+        raise RuntimeError(f"{props.name} needs 100352 bytes of shared memory per block and 32-thread warps")
 
 
 class Accelerator:
@@ -45,8 +65,9 @@ class Accelerator:
     def __init__(self, device, directory):
         import torch
 
-        if not str(device).startswith("cuda") or torch.cuda.get_device_capability(device) != (12, 0):
-            raise RuntimeError("The compiled accelerator requires an sm_120 CUDA device")
+        if not str(device).startswith("cuda"):
+            raise RuntimeError("The accelerator requires a CUDA device")
+        _check_device(directory, torch.cuda.get_device_properties(device))
         _check_plugin()
         self._api = ctypes.CDLL(None)
         self._api.ehsEnable.argtypes = [ctypes.c_char_p]

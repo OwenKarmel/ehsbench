@@ -112,7 +112,7 @@ def headers(src: Path, build: Path):
     (build / "sdk.inl").write_text(includes)
 
 
-def compile_all(repo: Path, cuda: Path, build: Path):
+def compile_all(repo: Path, cuda: Path, build: Path, arch: str):
     revision = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
     if revision != PHYSX:
         raise ValueError(f"Expected PhysX {PHYSX}, got {revision}")
@@ -126,8 +126,8 @@ def compile_all(repo: Path, cuda: Path, build: Path):
         cmake = (src / f"compiler/cmakegpu/{name}.cmake").read_text()
         inc.update(src / p for p in re.findall(r"PRIVATE \$\{PHYSX_SOURCE_DIR\}/(\S+)", cmake))
     for name in ("mesh", "solver", "midphase"):
-        print(f"Compiling {name} for sm_120", flush=True)
-        run(nvcc, "-std=c++17", "-arch=sm_120", "--use_fast_math", "-lineinfo", "-DNDEBUG", "-D_CONSOLE",
+        print(f"Compiling {name} for {arch}", flush=True)
+        run(nvcc, "-std=c++17", f"-arch={arch}", "--use_fast_math", "-lineinfo", "-DNDEBUG", "-D_CONSOLE",
             "-DPX_PHYSX_STATIC_LIB", "-DPX_PHYSX_GPU_STATIC", f"-I{build}", f"-I{src.parent / 'include'}",
             *(f"-I{p}" for p in sorted(inc)), "-cubin", ROOT / f"{name}.cu", "-o", build / f"{name}.cubin")
     run("g++", "-std=c++17", "-O3", "-fPIC", "-shared", f"-I{cuda / 'include'}", ROOT / "launch.cpp",
@@ -140,6 +140,8 @@ def main():
     parser.add_argument("--physx", type=Path, help="local checkout of the pinned PhysX revision")
     parser.add_argument("--cuda", type=Path, help="local CUDA 12.8.1 toolkit")
     parser.add_argument("--out", type=Path, default=ROOT.parents[1] / ".cache/realtime")
+    parser.add_argument("--arch", choices=("sm_120", "sm_89"), default="sm_120",
+                        help="sm_120 for the RTX 5060 or sm_89 for Ada. Can cross-compile without the target GPU.")
     args = parser.parse_args()
     cache = args.cache.resolve()
     cache.mkdir(exist_ok=True, parents=True)
@@ -147,8 +149,9 @@ def main():
     out.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         build = Path(tmp)
-        compile_all(args.physx or get_physx(cache), args.cuda or get_cuda(cache), build)
-        for name in ("mesh.cubin", "solver.cubin", "midphase.cubin", "libehsbench.so"):
+        compile_all(args.physx or get_physx(cache), args.cuda or get_cuda(cache), build, args.arch)
+        (build / "architecture").write_text(args.arch + "\n")
+        for name in ("mesh.cubin", "solver.cubin", "midphase.cubin", "libehsbench.so", "architecture"):
             os.replace(build / name, out / name)
         shutil.copy2(ROOT / "LICENSE-PhysX.txt", out)
     print(f"Built in {out}")

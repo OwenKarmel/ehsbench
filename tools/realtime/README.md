@@ -62,6 +62,19 @@ The pacing loop sleeps when ahead and keeps every physics step when behind. The 
 
 The generalized build matched the stock lift over 2,288 physics steps and ran at 1.055× including state capture on the Ryzen 7 5700X and RTX 5060. Individual ticks can exceed budget.
 
+### Selecting a GPU and checking the runtime
+
+The default build targets the local RTX 5060 (`sm_120`). For an RTX 5000 Ada (`sm_89`) with the same Arena image, use a separate cache and select the physics GPU by PCI order. The host cache holds the compiler, generated USDs, binaries and local results. Docker image layers and Kit's internal caches also need space on their respective filesystems.
+
+```bash
+export EHSBENCH_HOST_CACHE=/data/$USER/ehsbench-cache
+export CUDA_VISIBLE_DEVICES=0
+tools/realtime/docker.sh --build --arch sm_89
+tools/realtime/docker.sh --preflight
+```
+
+The preflight checks the plugin hash, makes a PyTorch CUDA launch, verifies shared memory and warp size and loads the compiled CUDA modules. It requires a GPU reservation. The compiler targets CUDA 12.8, while PyTorch in this Arena image uses CUDA 13.0. [NVIDIA's CUDA compatibility table](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html) lists driver branch 580 as the minimum for ordinary CUDA 13.x minor version compatibility. Check compatibility with the entire image before using a host running driver 570. A cross-build alone cannot certify numerical equivalence on Ada. Run the stock and accelerated checks below on each target. An unverified PhysX GPU plugin will fail closed. The `--baseline` option runs without the adapter.
+
 ## Check physics against stock Isaac Sim
 
 The 7 KB `lift_tube.npz` fixture holds only the 286 joint commands recorded during a successful seed 0 scripted lift. Both runs simulate the grasp from reset. The fixture contains no object trajectory, sensor values or expected result.
@@ -86,7 +99,7 @@ tools/realtime/run.sh "$ISAACLAB_PATH/isaaclab.sh" -p my_policy.py
 
 Construct `EHSBenchEnv("lift_tube", cameras=False)`, call `reset`, supply 14 absolute joint targets to `step`, and reset again on `result.done`. The caller controls pacing and policy computation time. Launching without the wrapper selects stock Isaac Sim.
 
-The wrapper sets a process-local `LD_PRELOAD`. It leaves Isaac Sim's installation and libraries unchanged. Activation checks the loaded GPU PhysX plugin's SHA-256 digest and GPU architecture (`sm_120`). Unsupported configurations fail at startup. The CUDA code uses private layouts from this build. A plugin upgrade requires a new compatibility check and trajectory comparison.
+The wrapper sets a process-local `LD_PRELOAD`. It leaves Isaac Sim's installation and libraries unchanged. Activation checks the loaded GPU PhysX plugin's SHA-256 digest and GPU architecture (`sm_120` or `sm_89`). Unsupported configurations fail at startup. The CUDA code uses private layouts from this build. A plugin upgrade requires a new compatibility check and trajectory comparison.
 
 The accelerator distributes triangle tests across GPU threads and preserves contact ordering. After each transform update, a separate CUDA stream computes mesh contact candidates from a snapshot. The live collision step checks the pair, transforms and geometry before using the candidates. A mismatch invokes the original collision routine.
 

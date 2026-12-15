@@ -159,3 +159,34 @@ def test_streaming_tick_runs_exactly_eight_steps_at_episode_boundary(won, tick):
         assert owner._pre_reset_state is state
         assert base._sim_step_counter == 8 * (tick + 1)
         assert base.common_step_counter == base.episode_length_buf[0] == tick + 1
+
+
+@pytest.mark.parametrize("capability", [(8, 9), (12, 0)])
+def test_device_guard(tmp_path, capability):
+    from ehsbench.arena.accelerator import _check_device
+
+    props = SimpleNamespace(major=capability[0], minor=capability[1], name="test",
+                            shared_memory_per_block_optin=101376, warp_size=32)
+    arch = tmp_path / "architecture"
+    arch.write_text("sm_%d%d\n" % capability)
+    _check_device(tmp_path, props)
+    props.shared_memory_per_block_optin = 98304
+    with pytest.raises(RuntimeError, match="shared memory"):
+        _check_device(tmp_path, props)
+
+
+def test_wrong_device_or_unverified_plugin(tmp_path):
+    from ehsbench.arena.accelerator import _check_architecture, _verify_plugin
+
+    _check_architecture(tmp_path, (12, 0))  # Legacy builds had a single target.
+    with pytest.raises(RuntimeError, match="Rebuild with --arch sm_89"):
+        _check_architecture(tmp_path, (8, 9))
+    (tmp_path / "architecture").write_text("sm_89\n")
+    with pytest.raises(RuntimeError, match="Rebuild with --arch sm_120"):
+        _check_architecture(tmp_path, (12, 0))
+    with pytest.raises(RuntimeError, match="Unsupported GPU"):
+        _check_architecture(tmp_path, (9, 0))
+    plugin = tmp_path / "libPhysXGpu_64.so"
+    plugin.write_bytes(b"other build")
+    with pytest.raises(RuntimeError, match="Unsupported GPU PhysX plugin"):
+        _verify_plugin(plugin)
