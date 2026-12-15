@@ -21,6 +21,8 @@ if [[ ${1:-} == --preflight ]]; then
     shift
     exec docker run "${args[@]}" --entrypoint python "$image" tools/realtime/preflight.py "$@"
 fi
+source "$root/tools/realtime/runtime-cache.sh"
+args+=("${runtime_mounts[@]}")
 cmd=(tools/realtime/run.sh /bin/bash)
 if [[ ${1:-} == --baseline ]]; then
     shift

@@ -5,7 +5,7 @@
 #   tools/launch_vr.sh [task] [arm] [gpu]       e.g. tools/launch_vr.sh lift_tube both 0
 #
 # Environment: VRLB = vr-leader-bench checkout with two-arm and spectator support (default ~/vr-leader-bench), ARENA = Isaac Lab
-# Arena checkout with its .venv (default ~/IsaacLab-Arena). Check the GPU reservation first (gpu_check.py).
+# Arena checkout with its .venv (default ~/IsaacLab-Arena). Check the GPU reservation first.
 set -euo pipefail
 task="${1:-lift_tube}"; arm="${2:-both}"; gpu="${3:-0}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,11 +18,18 @@ default_cameras="top ${arm}_wrist side"
 if [[ $arm == both ]]; then default_cameras="top left_wrist right_wrist side"; fi
 read -ra cams <<<"${CAMERAS-$default_cameras}"
 launcher=()
-if [[ ${REALTIME:-0} == 1 ]]; then launcher=("$here/tools/realtime/run.sh"); fi
+renderer=isaac
+if [[ ${REALTIME:-0} == 1 ]]; then
+    launcher=("$here/tools/realtime/run.sh")
+    renderer=stage
+fi
+render_args=(--renderer "${RENDERER:-$renderer}")
+if [[ -n ${RENDER_DEVICE:-} ]]; then render_args+=(--render-device "$RENDER_DEVICE"); fi
 args=(); for c in "${cams[@]}"; do args+=(--camera "/follower/$c/image_raw/compressed"); done
 
 PYTHONPATH="$here:$VRLB${PYTHONPATH:+:$PYTHONPATH}" CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$gpu" \
-    "${launcher[@]}" "$ARENA/.venv/bin/python" -m ehsbench.vr_follower --task "$task" --arm "$arm" --cameras "${cams[@]}" >"$log" 2>&1 &
+    "${launcher[@]}" "$ARENA/.venv/bin/python" -m ehsbench.vr_follower --task "$task" --arm "$arm" "${render_args[@]}" \
+    --mode "${MODE:-teleop}" --camera-hz "${CAMERA_HZ:-8}" --cameras "${cams[@]}" >"$log" 2>&1 &
 follower=$!
 trap 'kill $follower 2>/dev/null; wait $follower 2>/dev/null' EXIT
 echo "follower pid $follower (log: $log); waiting for the scene to build..."

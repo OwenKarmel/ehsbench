@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Run the simulated two-arm VR stack in the pinned Arena image. Reserve the
+# GPU first. The WebXR server listens on loopback unless VR_HOST is set.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+image="${ARENA_IMAGE:-isaaclab_arena:a72262a0f1}"
+vrlb="${VRLB:-$HOME/vr-leader-bench}"
+mrrobo="${MRROBO:-$HOME/MrRobo}"
+cache="${EHSBENCH_HOST_CACHE:-$root/.cache}"
+mkdir -p "$cache"
+cache="$(realpath "$cache")"
+if [[ ! -f "$vrlb/vr_leader_bench/vr/stage.py" || ! -f "$mrrobo/mrrobo/embodiments/ehsbench_oracle.py" ]]; then
+    echo "Set VRLB and MRROBO to the spectator-enabled vr-leader-bench and MrRobo checkouts." >&2
+    exit 2
+fi
+# Keep the supplemental Python wheels separate from Kit and its dependencies.
+if [[ ! -e "$cache/vr-python/.ready" ]]; then
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$cache:/cache" \
+        --entrypoint bash "$image" -ec '
+            uv pip install --no-deps --target /cache/vr-python --link-mode copy \
+                opencv-python-headless==4.11.0.86 inspect-robots==1.0.0
+            touch /cache/vr-python/.ready'
+fi
+if [[ ${1:-} == --prepare ]]; then exit 0; fi
+if [[ ${OMNI_KIT_ACCEPT_EULA:-} != YES ]]; then
+    echo "Set OMNI_KIT_ACCEPT_EULA=YES if you accept the NVIDIA Omniverse Kit EULA." >&2
+    exit 2
+fi
+network=host
+if [[ ${1:-} == --check || ${1:-} == --benchmark ]]; then
+    network=bridge
+fi
+source "$root/tools/realtime/runtime-cache.sh"
+exec docker run --rm --init "${runtime_mounts[@]}" --gpus all --shm-size=4g --no-healthcheck --network "$network" \
+    -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache" \
+    -v "$vrlb:/work/vrlb:ro" -v "$mrrobo:/opt/mrrobo:ro" -w /tmp \
+    -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID \
+    -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" \
+    -e VR_HOST="${VR_HOST:-127.0.0.1}" -e VR_PORT="${VR_PORT:-8443}" -e VR_LOCAL_PORT="${VR_LOCAL_PORT:-8442}" \
+    -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-137}" -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+    -e OMNI_KIT_ACCEPT_EULA -e OMNI_KIT_ALLOW_ROOT=1 -e OMNI_KIT_DISABLE_CREDENTIALS=1 -e OMNICLIENT_NOHUB=1 \
+    -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e OMP_NUM_THREADS=1 \
+    -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1 \
+    --entrypoint /work/ehsbench/tools/realtime/vr-container.sh "$image" "$@"
