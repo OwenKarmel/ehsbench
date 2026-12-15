@@ -143,6 +143,8 @@ def compile_all(repo: Path, cuda: Path, build: Path, arch: str):
             *(f"-I{p}" for p in sorted(inc)), "-cubin", ROOT / f"{name}.cu", "-o", build / f"{name}.cubin")
     run("g++", "-std=c++17", "-O3", "-fPIC", "-shared", f"-I{cuda / 'include'}", ROOT / "launch.cpp",
         "-ldl", "-l:libcuda.so.1", "-o", build / "libehsbench.so")
+    run("g++", "-std=c++17", "-O3", "-fPIC", "-shared", "-ffp-contract=off",
+        ROOT / "ik.cpp", "-o", build / "libehsik.so")
 
 
 def main():
@@ -162,7 +164,7 @@ def main():
         build = Path(tmp)
         compile_all(args.physx or get_physx(cache), args.cuda or get_cuda(cache), build, args.arch)
         (build / "architecture").write_text(args.arch + "\n")
-        for name in ("mesh.cubin", "solver.cubin", "midphase.cubin", "libehsbench.so", "architecture"):
+        for name in ("mesh.cubin", "solver.cubin", "midphase.cubin", "libehsbench.so", "libehsik.so", "architecture"):
             os.replace(build / name, out / name)
         shutil.copy2(ROOT / "LICENSE-PhysX.txt", out)
     print(f"Built in {out}")

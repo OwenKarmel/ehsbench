@@ -74,6 +74,7 @@ def test_batched_jacobian_is_exact_for_arbitrary_joint_angles(ik):
 
 @pytest.mark.parametrize("iterations", [8, 9, 10, 300, 301, 100_001])
 def test_repeated_inverse_kinematics_preserves_cycle_phase(monkeypatch, iterations):
+    monkeypatch.setenv("EHSBENCH_NATIVE_IK", "0")
     solver = ArmIK()
     calls = []
 

@@ -3,7 +3,7 @@
 The kinematic chain (body offsets, hinge axes, joint limits, the pinch site) is parsed from
 assets/robots/b601rs/b601rs.xml, the same file arena/robot_assets.py hands to Isaac Lab's MJCF converter, with the
 base moved to wherever the arm is mounted (ehsbench.rig.arm_ik gives each arm of the rig in the table frame); so
-targets are poses in that frame. Pure numpy: no simulator is needed to plan.
+targets are poses in that frame. Planning works without a simulator.
 tests/test_kinematics.py checks forward kinematics against MuJoCo's on the same file (recorded values).
 
 Inverse kinematics is damped least squares over joint1..joint6, position and orientation, clamped to the joint
@@ -16,6 +16,7 @@ behind and above the object, as seen from the robot), then turns it ``yaw`` abou
 
 from __future__ import annotations
 
+import os
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
@@ -116,6 +117,11 @@ class ArmIK:
         self._axes = np.stack([link.axis for link in links if link.joint])
         self._centered = not any(link.joint_pos.any() for link in links if link.joint)
         self.down = self.fk(READY)[1]
+        self._native = None
+        if os.getenv("EHSBENCH_REALTIME"):
+            from ._native_ik import for_arm
+
+            self._native = for_arm(self)
 
     def _frames(self, qpos):
         """World pose (position, rotation) of every link, and of each hinge as (anchor, world axis)."""
@@ -162,6 +168,14 @@ class ArmIK:
         """Joints reaching (target_pos, target_rot) from ``start``. Returns (q, position error m, angle error rad)."""
         qpos = np.clip(np.asarray(start, float), self.low, self.high)
         target_pos = np.asarray(target_pos, float)
+        solved = self._native(target_pos, target_rot, qpos, iters) if self._native is not None else None
+        if solved is None:
+            solved = self._iterate(target_pos, target_rot, qpos, iters)
+        pos, rot = self.fk(solved)
+        angle = Rotation.from_matrix(rot.T @ target_rot).magnitude()
+        return solved, float(np.linalg.norm(target_pos - pos)), float(angle)
+
+    def _iterate(self, target_pos, target_rot, qpos, iters):
         damping = 1e-4 * np.eye(6)
         history = {}
         path = []
@@ -190,9 +204,7 @@ class ArmIK:
             jac = self._jacobian(hinges, pos)
             step = jac.T @ np.linalg.solve(jac @ jac.T + damping, error)
             qpos = np.clip(qpos + np.clip(step, -0.2, 0.2), self.low, self.high)
-        pos, rot = self.fk(qpos)
-        angle = Rotation.from_matrix(rot.T @ target_rot).magnitude()
-        return qpos, float(np.linalg.norm(target_pos - pos)), float(angle)
+        return qpos
 
     def reach(self, target_pos, target_rot, start, tol=(1.5e-3, 0.02)):
         """``solve`` from ``start``, then from READY, then from READY with the wrist rolled (joint6) a quarter and

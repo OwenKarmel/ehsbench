@@ -1,0 +1,56 @@
+"""Compare the optional host DLS loop with the NumPy path, including failures."""
+
+from pathlib import Path
+import shutil
+import subprocess
+
+import numpy as np
+import pytest
+import scipy
+
+from ehsbench import rig
+from ehsbench._native_ik import for_arm
+
+
+@pytest.fixture(scope="module")
+def helper(tmp_path_factory):
+    if (np.__version__, scipy.__version__) != ("2.3.1", "1.17.0") or not shutil.which("g++"):
+        pytest.skip("Requires the pinned Arena Python wheels and g++")
+    output = tmp_path_factory.mktemp("native-ik")
+    source = Path(__file__).resolve().parents[1] / "tools/realtime/ik.cpp"
+    subprocess.run(["g++", "-std=c++17", "-O3", "-fPIC", "-shared", "-ffp-contract=off",
+                    source, "-o", output / "libehsik.so"], check=True)
+    return output
+
+
+def test_missing_native_ik_falls_back(monkeypatch, tmp_path):
+    monkeypatch.setenv("EHSBENCH_REALTIME", str(tmp_path))
+    assert rig.arm_ik("right")._native is None
+
+
+@pytest.mark.parametrize("side", rig.ARMS)
+def test_ik_matches_numpy_for_reachable_and_unreachable_poses(side, helper, monkeypatch):
+    monkeypatch.setenv("EHSBENCH_REALTIME", str(helper))
+    monkeypatch.setenv("EHSBENCH_NATIVE_IK", "1")
+    fast = rig.arm_ik(side)
+    assert fast._native is not None
+    monkeypatch.setenv("EHSBENCH_NATIVE_IK", "0")
+    slow = rig.arm_ik(side)
+    assert slow._native is None
+    rng = np.random.default_rng(1187)
+    for i in range(60):
+        q = rng.uniform(slow.low, slow.high)
+        pos, rot = slow.fk(q)
+        start = q + rng.normal(0.0, 0.02 if i % 2 else 0.5, size=6)
+        if i % 4 == 0:
+            start *= 1e-4
+        if i % 15 == 0:
+            pos[0] += 2.
+        iters = 300 if i % 15 == 0 else 15
+        expected = slow.solve(pos, rot, start, iters=iters)
+        result = fast.solve(pos, rot, start, iters=iters)
+        for got, ref in zip(result, expected):
+            np.testing.assert_array_equal(got, ref)
+    monkeypatch.setenv("EHSBENCH_NATIVE_IK", "1")
+    fast._centered = False
+    assert for_arm(fast) is None
