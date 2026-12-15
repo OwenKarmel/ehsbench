@@ -45,6 +45,13 @@ class Realtime(Accelerator):
     def read(self, env):
         return self._state.read(env)
 
+    def enable_stage_poses(self):
+        """Include spectator link poses in the control tick's single host transfer."""
+        self._state.enable_stage_poses(self._env)
+
+    def stage_poses(self):
+        return self._state.stage_poses()
+
     def snapshot(self):
         """Additional physical state from the same read as the last control tick."""
         reader = self._state
@@ -143,6 +150,7 @@ class StateReader:
         self.sources = [env.arms[arm].root_view.get_dof_positions for arm in self.arms]
         self.sources.extend(env.arms[arm].root_view.get_dof_velocities for arm in self.arms)
         self.last = None
+        self.link_names = []
         for name in self.objects:
             view = env.scene[name].root_view
             self.sources.extend((view.get_transforms, view.get_velocities))
@@ -153,6 +161,29 @@ class StateReader:
                 self.sources.extend((partial(view.get_normal_contact_force_matrix, dt=env.env.unwrapped.physics_dt),
                                      partial(view.get_friction_contact_force_matrix, dt=env.env.unwrapped.physics_dt)))
         self.buffers = [(None, None)] * len(self.sources)
+
+    def enable_stage_poses(self, env):
+        if self.link_names:
+            return
+        # The public EHSBench state already contains the rigid object rows.
+        # Insert the optional link transforms just before the eight force
+        # sources. This also captures the last visible state before autoreset.
+        sources = []
+        for name, art in env.scene.articulations.items():
+            self.link_names.extend(f"{name}/{link}" for link in art.body_names)
+            sources.append(art.root_view.get_link_transforms)
+        self.sources[-8:-8] = sources
+        self.buffers[-8:-8] = [(None, None)] * len(sources)
+
+    def stage_poses(self):
+        offset = 36 + 13 * len(self.objects)
+        if not self.link_names or self.last is None or len(self.last) != offset + 7 * len(self.link_names) + 8:
+            return None
+        out = dict(zip(self.link_names, self.last[offset:-8].reshape(-1, 7)))
+        for i, name in enumerate(self.objects):
+            start = 36 + 13 * i
+            out[name] = self.last[start:start + 7]
+        return out
 
     def read(self, env):
         import torch

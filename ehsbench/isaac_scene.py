@@ -287,6 +287,9 @@ class StageExport:
         self.bodies = list(bodies.values())
         self.label = label or f"{env.spec.id} (Isaac Sim)"
         self.camera = camera
+        self._realtime = getattr(env, "realtime", None)
+        if self._realtime is not None:
+            self._realtime.enable_stage_poses()
 
     def payload(self) -> bytes:
         from vr_leader_bench.vr import stage
@@ -295,6 +298,10 @@ class StageExport:
 
     def poses(self) -> dict[str, list[float]]:
         """Each body's world pose now: [x, y, z, qw, qx, qy, qz] (Isaac Lab gives quaternions x y z w)."""
+        if self._realtime is not None:
+            rows = self._realtime.stage_poses()
+            if rows is not None and all(name in rows for name in self.bodies):
+                return {name: _pose(rows[name]) for name in self.bodies}
         out = {}
         for art, links in self.articulations:
             poses = self._np(art.data.body_link_pose_w)[0]
@@ -315,11 +322,10 @@ def _pose(row) -> list[float]:
 
 
 def spectator_camera(env) -> dict:
-    """Where the spectator starts: in front of the table, left of centre, looking at the work area (as the room's
-    camera stands do)."""
+    """Start inside the lab, clear of the window and camera stands, facing the grippers."""
     origin = np.asarray(env.origin, float)
-    return {"pos": [float(v) for v in origin + (-0.75, -0.85, 0.75)],
-            "target": [float(v) for v in origin + (0.30, 0.0, 0.05)]}
+    return {"pos": [float(v) for v in origin + (0.61, -0.30, 0.65)],
+            "target": [float(v) for v in origin + (0.21, -0.035, 0.124)]}
 
 
 __all__ = ["StageExport", "collect", "shape_triangles", "spectator_camera", "cluster", "split_transform"]

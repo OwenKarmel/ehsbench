@@ -34,7 +34,6 @@ from __future__ import annotations
 import argparse
 import importlib
 import importlib.util
-import io
 import sys
 import time
 
@@ -81,7 +80,7 @@ def make_backend_class():
                       for spec in TASKS.values())
 
         def __init__(self, task: str, arm: str, *, liquid=None, headless=True, cameras=rig.CAMERAS, camera_hz=8.0,
-                     jpeg_quality=80, policy: str = DEFAULT_POLICY):
+                     jpeg_quality=80, policy: str = DEFAULT_POLICY, renderer="isaac", render_device=None):
             from .arena.env import arm_slice
 
             self.arm = arm
@@ -89,7 +88,9 @@ def make_backend_class():
             self.joint_names = wire_joints(self.arms)
             # Where the leader's values go in the 14-value action, in joint_names order.
             self.slice = np.concatenate([np.arange(14)[arm_slice(a)] for a in self.arms])
-            self.cameras = tuple(cameras)
+            self.cameras = tuple(cameras) if camera_hz > 0 else ()
+            self.renderer, self.render_device = renderer, render_device
+            self._worker = self._poses = None
             self.camera_period = 1.0 / camera_hz if camera_hz > 0 else float("inf")
             self.jpeg_quality = jpeg_quality
             self.liquid, self.headless = liquid, headless
@@ -112,6 +113,7 @@ def make_backend_class():
 
             app = None
             if self.env is not None:
+                self._close_cameras()
                 app = self.env.app
                 if getattr(self.env, "realtime", None) is not None:
                     self.env.realtime.close()   # the real-time PhysX path is set up again for the new scene
@@ -119,7 +121,8 @@ def make_backend_class():
                 self.env = None
             self.spec = TASKS[task]
             self.task = task
-            self.env = EHSBenchEnv(task, liquid=self.liquid, headless=self.headless, cameras=bool(self.cameras), app=app)
+            native = bool(self.cameras) and self.renderer == "isaac"
+            self.env = EHSBenchEnv(task, liquid=self.liquid, headless=self.headless, cameras=native, app=app)
             self.control_dt = self.env.control_dt
             self.time_limit = self.spec.episode_length_s
             self.policy = None   # made for the env it drives
@@ -161,6 +164,7 @@ def make_backend_class():
         def demo_step(self) -> None:
             from vr_leader_bench.ros.follower import SimulationError
 
+            self._poses = None
             self._t += self.control_dt
             if self._ended or self.policy is None:
                 return
@@ -180,13 +184,18 @@ def make_backend_class():
         def demo_done(self) -> bool:
             return self.policy is None or self._ended or bool(getattr(self.policy, "done", False))
 
+        def _export(self):
+            if self._stage is None:
+                from .isaac_scene import StageExport, spectator_camera
+
+                self._stage = StageExport(self.env, label=f"{self.spec.id} (Isaac Sim)",
+                                          camera=spectator_camera(self.env))
+            return self._stage
+
         def scene(self) -> bytes | None:
             """Isaac Sim's own stage (every visible mesh, on the body that carries it) for the spectator view."""
-            from .isaac_scene import StageExport, spectator_camera
-
             started = time.time()
-            self._stage = StageExport(self.env, label=f"{self.spec.id} (Isaac Sim)", camera=spectator_camera(self.env))
-            payload = self._stage.payload()
+            payload = self._export().payload()
             print(f"[ehsbench] scene for the headset: {len(self._stage.bodies)} bodies, {len(self._stage.geoms)} "
                   f"shapes, {self._stage.triangles:,} triangles, {len(payload) / 1e6:.1f} MB "
                   f"({time.time() - started:.1f} s)", flush=True)
@@ -196,10 +205,23 @@ def make_backend_class():
             """The stage's body poses, straight from the physics (world frame)."""
             if self._stage is None:
                 return None
-            return {"bodies": self._stage.poses()}
+            if self._poses is None:
+                self._poses = self._stage.poses()
+            return {"bodies": self._poses}
 
         def reset(self, seed: int) -> str:
             self._state = self.env.reset(seed)
+            self._poses = None
+            if self._worker is not None:
+                self._worker.reset()
+            elif self.cameras:
+                from .vr_cameras import LatestFrames, StageCameras, encode
+
+                if self.renderer == "stage":
+                    self._worker = StageCameras(self._export(), self.cameras, self.jpeg_quality, self.render_device)
+                    print(f"[ehsbench] VR cameras on {self._worker.device}", flush=True)
+                else:
+                    self._worker = LatestFrames(lambda images: encode(images, self.jpeg_quality))
             self._action = self.env.home.copy()
             self._won = self._ended = False
             self._next_frame = 0.0
@@ -220,6 +242,7 @@ def make_backend_class():
             return self._arm_joints(self._action)
 
         def step(self, targets: np.ndarray) -> None:
+            self._poses = None
             self._t += self.control_dt
             if self._ended:   # keep the clock running so the node's success settling and time limit still work
                 return
@@ -252,19 +275,32 @@ def make_backend_class():
             return lines
 
         def frames(self) -> dict[str, bytes]:
-            if not self.cameras or time.perf_counter() < self._next_frame:
+            if self._worker is None:
                 return {}
-            self._next_frame = time.perf_counter() + self.camera_period
-            from PIL import Image
+            frames = self._worker.take()
+            now = time.perf_counter()
+            if now >= self._next_frame:
+                # Keep the requested frequency when it is not a divisor of
+                # the simulation rate. Never burst to catch up after a pause.
+                if not self._next_frame or now - self._next_frame >= self.camera_period:
+                    self._next_frame = now
+                self._next_frame += self.camera_period
+                if self.renderer == "stage":
+                    self._worker.submit(self.scene_state()["bodies"], captured_at=now)
+                else:
+                    # A sensor may reuse its arrays on the next render.
+                    images = self.env.images(self.cameras)
+                    self._worker.submit({name: rgb.copy() for name, rgb in images.items()}, captured_at=now)
+            return frames
 
-            out = {}
-            for name, rgb in self.env.images(self.cameras).items():
-                buffer = io.BytesIO()
-                Image.fromarray(np.ascontiguousarray(rgb)).save(buffer, format="JPEG", quality=self.jpeg_quality)
-                out[name] = buffer.getvalue()
-            return out
+        def _close_cameras(self):
+            if self._worker is not None:
+                self._worker.close()
+                self._worker = None
+            self._poses = None
 
         def close(self) -> None:
+            self._close_cameras()
             self.env.close()
 
     return _Backend
@@ -276,6 +312,9 @@ def main(argv=None) -> int:
     parser.add_argument("--arm", choices=("both",) + tuple(rig.ARMS), default="both",
                         help="The arms the leader drives (both: one per hand); one arm: the other holds home.")
     parser.add_argument("--liquid", choices=("none", "clear", "colored"), help="Override the task's liquid.")
+    parser.add_argument("--renderer", choices=("isaac", "stage"), default="isaac",
+                        help="Use Isaac RTX or an asynchronous OpenGL viewer of Isaac's stage for VR cameras.")
+    parser.add_argument("--render-device", type=int, help="EGL device index for --renderer stage.")
     parser.add_argument("--camera-hz", type=float, default=8.0, help="Camera frames per second sent to the headset.")
     parser.add_argument("--cameras", nargs="*", default=list(rig.CAMERAS), choices=rig.CAMERAS,
                         help="Cameras to render and publish (none: --cameras with no names).")
@@ -289,7 +328,8 @@ def main(argv=None) -> int:
     args.record = False
     args.node_name = f"ehsbench_{args.task}_follower"
     backend = make_backend_class()(args.task, args.arm, liquid=args.liquid, headless=not args.window,
-                                   cameras=args.cameras, camera_hz=args.camera_hz, policy=args.policy)
+                                   cameras=args.cameras, camera_hz=args.camera_hz, policy=args.policy,
+                                   renderer=args.renderer, render_device=args.render_device)
     return run_follower(backend, args, f"EHSBench {args.task}, {'both arms' if args.arm == 'both' else args.arm + ' arm'}")
 
 

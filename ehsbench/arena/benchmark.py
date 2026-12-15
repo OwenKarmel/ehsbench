@@ -134,6 +134,8 @@ def run(env, args, reference=None) -> dict:
             lift = data["actions"]
             commands = lift[:args.steps]
             full_lift = len(commands) == len(lift)
+    elif args.commands is not None:
+        commands = args.commands
     elif reference is not None:
         commands = reference["actions"]
     tracing = args.save is not None or reference is not None
@@ -232,17 +234,28 @@ def main():
                         help="also save all link and body poses and velocities at 240 Hz (adds readback overhead)")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--reference", type=Path, help="replay all commands in an NPZ and check for exact equality")
+    source.add_argument("--commands", type=Path, help="drive all joint targets saved by benchmark_vr")
     source.add_argument("--scripted", action="store_true", help="drive a recorded 286-tick lift_tube input sequence (seed 0)")
     parser.add_argument("--pace", action="store_true", help="sleep until the next tick when ahead of schedule")
     parser.add_argument("--require-realtime", action="store_true",
                         help="require 1x sustained speed, or at most one tick of lag with --pace")
     args = parser.parse_args()
     reference = None
-    if args.reference:
-        with np.load(args.reference, allow_pickle=False) as data:
-            reference = dict(data)
+    source_file = args.reference or args.commands
+    trace = {}
+    if source_file:
+        with np.load(source_file, allow_pickle=False) as data:
+            trace = dict(data)
+        actions = trace.get("actions")
+        if (actions is None or actions.ndim != 2 or actions.shape[1] != 14 or not len(actions)
+                or not np.isfinite(actions).all()):
+            parser.error("Expected one or more finite 14-joint commands")
+        if args.commands:
+            args.commands = actions
+        else:
+            reference = trace
     try:
-        args.task, args.seed = replay_settings(args.task, args.seed, reference or {})
+        args.task, args.seed = replay_settings(args.task, args.seed, trace)
     except ValueError as error:
         parser.error(str(error))
     if args.scripted and (args.task != "lift_tube" or args.seed != 0):
