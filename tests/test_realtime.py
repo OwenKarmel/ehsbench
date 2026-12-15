@@ -190,3 +190,18 @@ def test_wrong_device_or_unverified_plugin(tmp_path):
     plugin.write_bytes(b"other build")
     with pytest.raises(RuntimeError, match="Unsupported GPU PhysX plugin"):
         _verify_plugin(plugin)
+
+
+def test_replay_uses_the_recorded_layout():
+    from ehsbench.arena.benchmark import replay_settings
+
+    saved = dict(task=np.array("lift_bottle"), seed=np.array(7), actions=np.zeros((1, 14)))
+    trace = saved.copy()
+    assert replay_settings(None, None, trace) == ("lift_bottle", 7)
+    assert set(trace) == {"actions"}
+    assert replay_settings(None, None, trace) == ("lift_tube", 0)
+    assert replay_settings("pick_place_tube", 3, trace) == ("pick_place_tube", 3)
+    with pytest.raises(ValueError, match="--seed 7"):
+        replay_settings("lift_bottle", 0, saved.copy())
+    with pytest.raises(ValueError, match="--task lift_bottle"):
+        replay_settings("lift_tube", None, saved.copy())

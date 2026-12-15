@@ -73,7 +73,7 @@ struct Kernels {
     CUcontext context = nullptr;
     CUmodule mesh = nullptr, solver = nullptr, midphase = nullptr;
     CUfunction listTriangles = nullptr, testTriangles = nullptr, countTriangles = nullptr,
-               emitTriangles = nullptr, orderTriangles = nullptr;
+               emitTriangles = nullptr, orderTriangles = nullptr, correlatePairs = nullptr;
     CUfunction stages[7]{}, inspect = nullptr, solve = nullptr;
     CUdeviceptr workspace = 0, plan = 0, topology = 0;
     CUdeviceptr convexWork = 0, overlap = 0, transforms = 0;
@@ -95,6 +95,7 @@ struct Kernels {
         CHECK(cuModuleGetFunction(&countTriangles, midphase, "countTriangles"));
         CHECK(cuModuleGetFunction(&emitTriangles, midphase, "emitTriangles"));
         CHECK(cuModuleGetFunction(&orderTriangles, midphase, "orderTriangles"));
+        CHECK(cuModuleGetFunction(&correlatePairs, midphase, "correlatePairs"));
         CHECK(cuModuleLoad(&solver, (directory + "/solver.cubin").c_str()));
         for (int j = 0; j < 7; j++) CHECK(cuModuleGetFunction(&stages[j], mesh, meshKernels[j]));
         CHECK(cuModuleGetFunction(&capture, mesh, "capturePair"));
@@ -291,6 +292,13 @@ CUresult dispatch(Launch launch, CUfunction f, unsigned gx, unsigned gy, unsigne
                 if (!std::strcmp(name, "midphaseGeneratePairs") && arg<unsigned>(args, 0) > 0 &&
                     arg<unsigned>(args, 0) <= 16 && gx == (arg<unsigned>(args, 0) + 1) / 2)
                     return kernels.triangles(launch, st, args);
+                if (!std::strcmp(name, "convexTrimeshCorrelate") && !sm) {
+                    unsigned n = arg<unsigned>(args, 7);
+                    if (n && n <= 16 && gx == (n + 1) / 2) {
+                        CHECK(kernels.init());
+                        return launch(kernels.correlatePairs, n, 1, 1, 32, 16, 1, 0, st, args, nullptr);
+                    }
+                }
                 if (!std::strcmp(name, "sortTriangleIndices") && arg<unsigned>(args, 2) > 0 &&
                     gx == (arg<unsigned>(args, 2) + 1) / 2) {
                     CHECK(kernels.init());

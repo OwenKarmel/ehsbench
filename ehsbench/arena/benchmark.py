@@ -201,16 +201,31 @@ def run(env, args, reference=None) -> dict:
         if not all(np.isfinite(v).all() for v in actual.values()):
             raise RuntimeError("Non-finite physics result")
         if args.save is not None:
-            np.savez(args.save, **actual)
+            np.savez(args.save, task=args.task, seed=args.seed, **actual)
         if reference is not None:
             summary["differences"] = compare(actual, reference)
     return summary
 
 
+def replay_settings(task, seed, reference):
+    """Resolve the reset from a saved trace, with defaults for legacy files."""
+    settings = {}
+    for key, value, default in (("task", task, "lift_tube"), ("seed", seed, 0)):
+        if key in reference:
+            recorded = reference.pop(key).item()
+            if value is not None and recorded != value:
+                raise ValueError(f"Reference was recorded with --{key} {recorded}, received {value}")
+            value = recorded
+        settings[key] = default if value is None else value
+    if settings["task"] not in TASKS:
+        raise ValueError(f"Unknown reference task {settings['task']!r}")
+    return settings["task"], settings["seed"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--task", choices=TASKS, default="lift_tube")
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--task", choices=TASKS, help="default lift_tube or the reference task")
+    parser.add_argument("--seed", type=int, help="default 0 or the reference seed")
     parser.add_argument("--steps", type=int, default=300, help="number of 30 Hz control steps after reset")
     parser.add_argument("--save", type=Path, help="write an NPZ trajectory, including the settled initial state")
     parser.add_argument("--physics-trace", action="store_true",
@@ -222,16 +237,20 @@ def main():
     parser.add_argument("--require-realtime", action="store_true",
                         help="require 1x sustained speed, or at most one tick of lag with --pace")
     args = parser.parse_args()
+    reference = None
+    if args.reference:
+        with np.load(args.reference, allow_pickle=False) as data:
+            reference = dict(data)
+    try:
+        args.task, args.seed = replay_settings(args.task, args.seed, reference or {})
+    except ValueError as error:
+        parser.error(str(error))
     if args.scripted and (args.task != "lift_tube" or args.seed != 0):
         parser.error("The scripted lift is for lift_tube seed 0")
     if args.physics_trace and not args.save:
         parser.error("--physics-trace requires --save. Replay detects 240 Hz traces automatically")
     if args.steps <= 0:
         parser.error("steps must be positive")
-    reference = None
-    if args.reference:
-        with np.load(args.reference, allow_pickle=False) as data:
-            reference = dict(data)
     env = EHSBenchEnv(args.task, cameras=False)
     status = 1
     try:

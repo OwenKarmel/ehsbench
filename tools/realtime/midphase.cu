@@ -284,3 +284,30 @@ extern "C" __global__ void orderTriangles(ConvexMeshPair* info, unsigned** indic
         }
     }
 }
+
+// PhysX normally assigns a warp to each convex-mesh pair. Many pairs have
+// thousands of candidates and no contacts. Rule out the all-empty case with
+// the full block, keeping the SDK's ordered compaction for every other pair.
+#include "correlate.inl"
+
+extern "C" __global__ void correlatePairs(CORRELATE_ARGS) {
+    unsigned id = blockIdx.x;
+    if (id >= numPairs) return;
+    const auto& pair = pairs[id];
+    if (pair.count == CONVEX_TRIMESH_CACHED) return;
+    if (pair.count >= 256) {
+        const auto* depths = *depthsPtr + pair.startIndex;
+        unsigned found = 0;
+        for (unsigned i = threadIdx.x + threadIdx.y * 32; i < pair.count; i += blockDim.y * 32)
+            found |= depths[i] != FLT_MAX;
+        if (!__syncthreads_or(found)) {
+            if (!threadIdx.x && !threadIdx.y) output[id].mNbManifolds = 0;
+            return;
+        }
+    }
+    if (threadIdx.y) return;
+    __shared__ __align__(16) char scratch[sizeof(Scratch)];
+    correlate(pairs, normalAndIndexPtr, contactsPtr, depthsPtr, tempCountAndOffsetBuffer,
+              reinterpret_cast<Scratch*>(scratch), output, cmOutputs, numPairs, clusterBias,
+              tempConvexTriContacts, pTempContactIndex);
+}

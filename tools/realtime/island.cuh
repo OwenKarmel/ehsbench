@@ -114,7 +114,8 @@ __device__ __noinline__ void coupledArms(Inputs in, const Plan* plan, Coupled& g
                     auto entry = plan->touch[i].y;
                     if ((entry >> 8) == armId) arm.l[entry & 255].imp += group.impulse[i] * scale;
                 }
-                arm.internal<true>(in, armId, elapsed);
+                if (arm.simple) arm.internal<true, true>(in, armId, elapsed);
+                else arm.internal<true, false>(in, armId, elapsed);
                 arm.propagate();
             }
             __syncwarp();

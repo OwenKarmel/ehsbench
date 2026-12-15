@@ -85,7 +85,7 @@ tools/realtime/docker.sh --reference .cache/lift-240.npz --require-realtime
 tools/realtime/docker.sh --scripted --require-realtime
 ```
 
-The first command runs the stock simulator in a fresh process. The second replays its inputs with acceleration and checks both speed and exact numeric equality. It compares all joint positions and speeds, all link and movable-object poses and velocities after every physics step, plus finger forces, success, termination and timeout at control rate. A discrepancy or unexpected step count fails the run. Omit `--physics-trace` on the baseline for a control-rate comparison. The third command measures speed without the extra readbacks.
+The first command runs the stock simulator in a fresh process. New traces include the task and seed. Replay uses those defaults and rejects conflicting options. Supply the original task and seed explicitly for older traces. The second replays its inputs with acceleration and checks both speed and exact numeric equality. It compares all joint positions and speeds, all link and movable-object poses and velocities after every physics step, plus finger forces, success, termination and timeout at control rate. A discrepancy or unexpected step count fails the run. Omit `--physics-trace` on the baseline for a control-rate comparison. The third command measures speed without the extra readbacks.
 
 The same comparison works with the default moving-arm commands. Pass the same `--task` and `--seed` on both sides. For example, use `--seed 3 --steps 120` on the baseline and `--seed 3` on the replay. The saved action count determines replay length.
 
@@ -108,3 +108,9 @@ The adapter checks the constraint layout before combining intermediate TGS posit
 When EHSBench launches Kit, the mode sets `/persistent/physics/numThreads=0` for the single GPU scene. If you supply an existing app, pass that setting at launch for comparable timing. Arena evaluates task progress once per control tick and handles episode boundaries. The fast path skips repeated writes of unchanged implicit actuator targets and unused training bookkeeping.
 
 Validation applies to the tested trajectories and hardware. For new scenes or control inputs, repeat the stock comparison before relying on the results. See [the PhysX license](LICENSE-PhysX.txt) for the upstream code adapted here.
+
+### Fast paths for active contact
+
+The solver keeps the running impulse in registers while visiting a serial arm in the original order. Each joint's position error uses the same delta motions, computed in parallel before the serial solve. Fixed links have dedicated slots in the shared array. During a solve the per-arm shortcut for drive-only joints requires zero static, viscous and legacy friction, zero accumulated friction and no static contacts on any non-root link. All dynamic contacts, passive motion limits and mount constraints still run. Other arms keep the general friction and static contact evaluation.
+
+For up to 16 convex-mesh pairs, a block checks the candidate depths for each pair. If all entries are the SDK's empty sentinel, the manifold count is zero. The original ordered PhysX compaction and reduction run for every pair that might have a contact. Cached manifolds remain untouched.

@@ -92,6 +92,17 @@ def headers(src: Path, build: Path):
     (build / "triangle.inl").write_text(test)
     (build / "midphase.inl").write_text('#include "convexMeshMidphase.cu"\n#define MID_ARGS ' + mid + "\n")
 
+    # Keep the SDK's correlation routines intact except for mapping a pair
+    # to an entire block. Only warp zero runs the original reduction.
+    correlation = mesh.with_name("convexMeshCorrelate.cu").read_text()
+    original = "threadIdx.y + CORRELATE_WARPS_PER_BLOCK * blockIdx.x"
+    if correlation.count(original) != 1:
+        raise ValueError("Unexpected PhysX correlate pair indexing")
+    code, kernel = correlation.rsplit('extern "C" __global__', 1)
+    signature = " ".join(kernel.split("(", 1)[1].split(")", 1)[0].split())
+    (build / "correlate.inl").write_text(code.replace(original, "blockIdx.x") +
+                                          "#define CORRELATE_ARGS " + signature + "\n")
+
     # Use the same PhysX clustering logic with fast min/max and bounded unrolling.
     reduce = reduction.read_text()
     reduce = reduce[reduce.index("template<"):reduce.rindex("}")].replace("contactReduce", "rapidReduce")
