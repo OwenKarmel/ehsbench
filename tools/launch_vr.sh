@@ -2,19 +2,21 @@
 # Teleoperate an EHSBench task from the Quest with vr-leader-bench: the simulator follower (Arena's Python, one GPU)
 # in the background, the leader bench (WebXR page for the Quest browser) in the foreground. Ctrl-C stops both.
 #
-#   tools/launch_vr.sh [task] [arm] [gpu]       e.g. tools/launch_vr.sh lift_tube right 0
+#   tools/launch_vr.sh [task] [arm] [gpu]       e.g. tools/launch_vr.sh lift_tube both 0
 #
-# Environment: VRLB = vr-leader-bench checkout of its ehsbench-link branch (default ~/vr-leader-bench), ARENA = Isaac Lab
+# Environment: VRLB = vr-leader-bench checkout with two-arm and spectator support (default ~/vr-leader-bench), ARENA = Isaac Lab
 # Arena checkout with its .venv (default ~/IsaacLab-Arena). Check the GPU reservation first (gpu_check.py).
 set -euo pipefail
-task="${1:-lift_tube}"; arm="${2:-right}"; gpu="${3:-0}"
+task="${1:-lift_tube}"; arm="${2:-both}"; gpu="${3:-0}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VRLB="${VRLB:-$HOME/vr-leader-bench}"; ARENA="${ARENA:-$HOME/IsaacLab-Arena}"
 log="${LOG:-$here/logs/vr_follower.log}"; mkdir -p "$(dirname "$log")"
 source "$VRLB/tools/isaacsim_ros2_env.sh" "$ARENA"
 
 # Keep camera selection independent of the physics implementation.
-read -ra cams <<<"${CAMERAS-top ${arm}_wrist side}"
+default_cameras="top ${arm}_wrist side"
+if [[ $arm == both ]]; then default_cameras="top left_wrist right_wrist side"; fi
+read -ra cams <<<"${CAMERAS-$default_cameras}"
 launcher=()
 if [[ ${REALTIME:-0} == 1 ]]; then launcher=("$here/tools/realtime/run.sh"); fi
 args=(); for c in "${cams[@]}"; do args+=(--camera "/follower/$c/image_raw/compressed"); done
