@@ -20,10 +20,16 @@ struct Inputs {
     float bias, invDt;
 };
 
+constexpr unsigned maxTouches = 20;
+struct Touch {
+    unsigned batch, slot, arm, link;
+};
+
 struct Plan {
     unsigned unsupported, loops, contacts;
     uint2 index[256];
-    uint2 touch[32];
+    unsigned moving;
+    Touch touch[maxTouches];
 };
 static_assert(sizeof(Plan) <= 4096);
 
@@ -67,13 +73,13 @@ DEV bool supportedArm(Art* a, unsigned i) {
 // specialization continues through the unmodified SDK solver.
 extern "C" __global__ void inspect(Inputs in, Plan* plan) {
     unsigned t = threadIdx.x;
-    __shared__ unsigned total, bad;
-    if (!t) total = bad = 0;
+    __shared__ unsigned total, moving, bad;
+    if (!t) total = moving = bad = 0;
     auto& d = *in.d;
     auto& i = d.islandContextPool[0];
     unsigned n = d.numSolverBodies;
     if (d.numIslands != 1 || n < 2 || n > NB || d.numSlabs < 32 || d.numSlabs > SLABS || d.numBatches > 256 ||
-        d.numArticBatches > 8 || (d.numArticBatches && !in.a) || i.mBodyStartIndex != 1 ||
+        d.numArticBatches > maxTouches || (d.numArticBatches && !in.a) || i.mBodyStartIndex != 1 ||
         i.mBodyCount != n - 1 || i.mNumPartitions != 1 || i.mBatchStartIndex ||
         i.mNumPositionIterations < 3 || i.mNumVelocityIterations != 1 || i.mArticulationCount > 2 ||
         i.mSelfArtiBatchCount || (!in.a && i.mArticulationCount != 0) ||
@@ -101,32 +107,49 @@ extern "C" __global__ void inspect(Inputs in, Plan* plan) {
         auto& b = w.blockConstraintBatch[d.mRigidStaticContactStartIndices[id] + k];
         if (!supportedPatch(w, b, __popc(b.mask & ((1u << id) - 1)))) atomicOr(&bad, 8u);
     }
+    // A batch can contain independent contacts from both arms. A slab
+    // may be shared between arms but cannot update the same link tree or
+    // the same rigid velocity slot twice. Preserve each arm's slab order.
     if (t < d.numArticBatches) {
-        auto& b = w.blockConstraintBatch[d.numBatches + t];
-        bool first = b.bodyANodeIndex[0].isArticulation();
-        unsigned arm = first ? b.bodyAIndex[0] : b.bodyBIndex[0];
-        unsigned rigid = first ? b.bodyBIndex[0] : b.bodyAIndex[0];
-        unsigned link = (first ? b.bodyANodeIndex[0] : b.bodyBNodeIndex[0]).articulationLinkId();
-        unsigned slot = first ? b.remappedBodyBIndex[0] : b.remappedBodyAIndex[0];
+        unsigned ci = d.numBatches + t;
+        const auto& b = w.blockConstraintBatch[ci];
+        unsigned size = b.mDescStride;
         unsigned stride = (d.numBatches + d.numArticBatches) * 192;
-        unsigned rank = 0;
-        for (unsigned j = 0; j < d.numArticBatches; j++) {
-            unsigned slab = w.blockConstraintBatch[d.numBatches + j].slabId[0];
-            if (slab < b.slabId[0]) ++rank;
-            if (slab == b.slabId[0] && j != t) atomicOr(&bad, 256u);
-        }
-        if (b.constraintType != PxgSolverConstraintDesc::eARTICULATION_CONTACT || b.mDescStride != 1 ||
-            first == b.bodyBNodeIndex[0].isArticulation() || !rigid || rigid >= n ||
-            arm >= i.mArticulationCount || link >= in.a->mArticulationBlocks[0].mNumLinks[arm] || decode(slot - stride) / d.numSlabs != rigid - 1)
+        if (!size || size > maxTouches || b.constraintType != PxgSolverConstraintDesc::eARTICULATION_CONTACT)
             atomicOr(&bad, 256u);
         else {
-            auto& h = w.blockContactHeaders[b.mConstraintBatchIndex];
-            auto& f = w.blockFrictionHeaders[b.mConstraintBatchIndex];
-            unsigned nf = f.numFrictionConstr[0];
-            if (h.numNormalConstr[0] > 6 || nf > 4 || nf % 2 || h.restitutionXdt[0] < 0.f)
-                atomicOr(&bad, 256u);
+            atomicAdd(&moving, size);
+            const auto& h = w.blockContactHeaders[b.mConstraintBatchIndex];
+            const auto& f = w.blockFrictionHeaders[b.mConstraintBatchIndex];
+            for (unsigned u = 0; u < size; ++u) {
+                bool first = b.bodyANodeIndex[u].isArticulation();
+                unsigned arm = first ? b.bodyAIndex[u] : b.bodyBIndex[u];
+                unsigned rigid = first ? b.bodyBIndex[u] : b.bodyAIndex[u];
+                unsigned link = (first ? b.bodyANodeIndex[u] : b.bodyBNodeIndex[u]).articulationLinkId();
+                unsigned slot = first ? b.remappedBodyBIndex[u] : b.remappedBodyAIndex[u];
+                unsigned nf = f.numFrictionConstr[u];
+                if (first == b.bodyBNodeIndex[u].isArticulation() || !rigid || rigid >= n ||
+                    arm >= i.mArticulationCount || link >= in.a->mArticulationBlocks[0].mNumLinks[arm] ||
+                    slot < stride || decode(slot - stride) / d.numSlabs != rigid - 1 ||
+                    h.numNormalConstr[u] > 6 || nf > 4 || nf % 2 || h.restitutionXdt[u] < 0.f)
+                    atomicOr(&bad, 256u);
+                unsigned rank = 0;
+                for (unsigned j = 0; j < d.numArticBatches; j++) {
+                    const auto& other = w.blockConstraintBatch[d.numBatches + j];
+                    for (unsigned v = 0; v < other.mDescStride && v < maxTouches; ++v) {
+                        if (j == t && v == u) continue;
+                        unsigned slab = other.slabId[v];
+                        bool a = other.bodyANodeIndex[v].isArticulation();
+                        unsigned oi = a ? other.bodyAIndex[v] : other.bodyBIndex[v];
+                        unsigned os = a ? other.remappedBodyBIndex[v] : other.remappedBodyAIndex[v];
+                        if ((slab == b.slabId[u] && arm == oi) || os == slot) atomicOr(&bad, 256u);
+                        if (oi < arm || (oi == arm && (slab < b.slabId[u] ||
+                            (slab == b.slabId[u] && (j < t || (j == t && v < u)))))) ++rank;
+                    }
+                }
+                if (rank < maxTouches) plan->touch[rank] = Touch{ci, u, arm, link};
+            }
         }
-        plan->touch[rank] = make_uint2(d.numBatches + t, arm * 256 + link);
     }
     if (t < d.numBatches) {
         auto& b = w.blockConstraintBatch[t];
@@ -146,6 +169,8 @@ extern "C" __global__ void inspect(Inputs in, Plan* plan) {
     if (!t) {
         plan->loops = i.mNumPositionIterations - 2;
         plan->contacts = total;
+        plan->moving = moving;
+        if (moving > maxTouches) bad |= 256u;
         plan->unsupported = bad | (total > (d.numArticBatches ? 192u : 256u) ? 32u : 0u);
     }
 }

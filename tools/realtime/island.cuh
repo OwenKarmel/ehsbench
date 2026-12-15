@@ -18,8 +18,8 @@ struct Smem {
 };
 struct Coupled : Smem {
     ArmSolver arm[2];
-    V impulse[8];
-    Grasp touch[8];
+    V impulse[maxTouches];
+    Grasp touch[maxTouches];
 };
 static_assert(sizeof(Coupled) <= 100352, "too big");
 DEV unsigned decode(unsigned n) { return (n / 96) * 32 + n % 32; }
@@ -37,8 +37,8 @@ __device__ __noinline__ void coupledArms(Inputs in, const Plan* plan, Coupled& g
     auto& w = in.s->iterativeData;
     unsigned t = threadIdx.x, lane = t % 32, warp = t / 32;
     unsigned batches = in.d->numBatches;
-    unsigned moving = in.d->numArticBatches;
-    unsigned out = (batches + moving) * 192;
+    unsigned moving = plan->moving;
+    unsigned out = (batches + in.d->numArticBatches) * 192;
     unsigned armId = warp - 6;
     bool armWarp = armId < in.a->nbArticulations;
     if (armWarp) {
@@ -49,21 +49,21 @@ __device__ __noinline__ void coupledArms(Inputs in, const Plan* plan, Coupled& g
             arm.mount.load(in, armId);
         }
     }
-    // Reserve a warp for articulation contacts. Each such patch occupies
-    // one slab in the supported layout, ordered by the partitioner's slab ID.
+    // Each lane handles one contact, including its original slot in the batch.
     bool touching = warp == 7 && lane < moving;
-    unsigned ci = 0, link = 0, ai = 0, ri = 0, di = 0;
+    unsigned ci = 0, slot = 0, link = 0, ai = 0, ri = 0, di = 0;
     bool firstArm = false;
     if (touching) {
         auto index = plan->touch[lane];
-        ci = index.x;
+        ci = index.batch;
+        slot = index.slot;
         auto& b = w.blockConstraintBatch[ci];
-        ai = index.y >> 8;
-        link = index.y & 255;
-        group.touch[lane].load(w, b);
-        firstArm = b.bodyANodeIndex[0].isArticulation();
-        ri = firstArm ? b.bodyBIndex[0] : b.bodyAIndex[0];
-        di = decode((firstArm ? b.remappedBodyBIndex[0] : b.remappedBodyAIndex[0]) - out);
+        ai = index.arm;
+        link = index.link;
+        group.touch[lane].load(w, b, slot);
+        firstArm = b.bodyANodeIndex[slot].isArticulation();
+        ri = firstArm ? b.bodyBIndex[slot] : b.bodyAIndex[slot];
+        di = decode((firstArm ? b.remappedBodyBIndex[slot] : b.remappedBodyAIndex[slot]) - out);
     }
     float dt = in.s->stepDt;
     auto* pool = w.solverBodyVelPool;
@@ -93,7 +93,7 @@ __device__ __noinline__ void coupledArms(Inputs in, const Plan* plan, Coupled& g
                 s.w = l.v.top;
                 s.x = l.dm.bottom;
                 s.r = l.dm.top;
-                s.write(pool + ci * 192 + (firstArm ? 0 : 96), 32);
+                s.write(pool + ci * 192 + slot + (firstArm ? 0 : 96), 32);
             }
         }
         exchange<true>();
@@ -111,8 +111,8 @@ __device__ __noinline__ void coupledArms(Inputs in, const Plan* plan, Coupled& g
             if (!lane) {
                 float scale = 1.f / float(max(1u, sh.count[NB + armId]));
                 for (unsigned i = 0; i < moving; ++i) {
-                    auto entry = plan->touch[i].y;
-                    if ((entry >> 8) == armId) arm.l[entry & 255].imp += group.impulse[i] * scale;
+                    auto entry = plan->touch[i];
+                    if (entry.arm == armId) arm.l[entry.link].imp += group.impulse[i] * scale;
                 }
                 if (arm.simple) arm.internal<true, true>(in, armId, elapsed);
                 else arm.internal<true, false>(in, armId, elapsed);
@@ -130,8 +130,8 @@ __device__ __noinline__ void coupledArms(Inputs in, const Plan* plan, Coupled& g
         if (!lane) arm.mount.store(in);
         arm.store(in, armId);
     }
-    if (touching) group.touch[lane].flush(w, w.blockConstraintBatch[ci], 0);
-    if (touching) sh.body[ri].write(pool + ci * 192 + (firstArm ? 96 : 0), 32);
+    if (touching) group.touch[lane].flush(w, w.blockConstraintBatch[ci], slot);
+    if (touching) sh.body[ri].write(pool + ci * 192 + slot + (firstArm ? 96 : 0), 32);
 }
 // One block is enough for a small island. Warp reductions must follow
 // PhysX's remapped slot order even when most slots are empty.

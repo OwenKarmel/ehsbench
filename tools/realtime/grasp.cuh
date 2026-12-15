@@ -4,15 +4,15 @@
 struct Grasp : Rigid {
     V dv0[10], dv1[10];
     float cfm, minForce;
-    DEV void load(IterativeSolveDataTGS& w, const Batch& b) {
-        Rigid::load(w, b, 0);
+    DEV void load(IterativeSolveDataTGS& w, const Batch& b, unsigned slot) {
+        Rigid::load(w, b, slot);
         auto& h = w.blockContactHeaders[b.mConstraintBatchIndex];
-        cfm = h.cfm[0];
-        minForce = h.minNormalForce[0];
+        cfm = h.cfm[slot];
+        minForce = h.minNormalForce[slot];
         for (int i = 0; i < nn + nf; i++) {
             auto& row = w.artiResponse[b.mArticulationResponseIndex + i];
-            dv0[i] = BaseJoint::responseA(row, 0);
-            dv1[i] = BaseJoint::responseB(row, 0);
+            dv0[i] = BaseJoint::responseA(row, slot);
+            dv1[i] = BaseJoint::responseB(row, slot);
         }
     }
     DEV float velocity(const Row& p, Vec dir, V a, V b) const {
