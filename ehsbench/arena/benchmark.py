@@ -59,7 +59,8 @@ def compare(actual, reference) -> dict:
         if np.array_equal(expected, values):
             continue
         first = int(np.nonzero(expected != values)[0][0])
-        errors[name] = {"first": first, "max_abs": float(np.abs(values - expected).max())}
+        delta = np.subtract(values, expected, dtype=np.float64)
+        errors[name] = {"first": first, "max_abs": float(np.abs(delta).max())}
     return errors
 
 

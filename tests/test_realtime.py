@@ -68,6 +68,12 @@ def test_reference_detects_one_float_increment():
         compare({"right.dq": run["right.dq"][:-1]}, ref)
 
 
+def test_comparison_reports_unsigned_flag_changes_in_both_directions():
+    values = {"outcomes": np.array([[0, 1]], dtype=np.uint8)}
+    baseline = {"outcomes": np.array([[1, 0]], dtype=np.uint8)}
+    assert compare(values, baseline) == {"outcomes": {"first": 0, "max_abs": 1.0}}
+
+
 def test_physics_trace_reads_after_fetch_and_keeps_independent_samples(monkeypatch):
     sim = Simulator()
     buffer = np.zeros(1, dtype=np.float32)
