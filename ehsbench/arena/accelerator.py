@@ -114,6 +114,7 @@ def launch():
             nonlocal engine
             if engine is None:
                 engine = Accelerator(sim.device, os.environ["EHSBENCH_REALTIME"])
+                sim._ehsbench_accelerator = engine
             return step(sim, *args, **kwargs)
 
         def shutdown(*args, **kwargs):
