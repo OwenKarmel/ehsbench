@@ -57,3 +57,16 @@ def test_inverse_kinematics_reaches_what_mujoco_reached(ik):
         assert q is not None
         pos, got = ik.fk(q)
         assert np.linalg.norm(pos - case["pos"]) < 1.5e-3
+
+
+def test_batched_jacobian_is_exact_for_arbitrary_joint_angles(ik):
+    rng = np.random.default_rng(42)
+    for _ in range(20):
+        q = rng.uniform(ik.low, ik.high)
+        _, hinges, (site, _) = ik._frames(q)
+        reference = np.stack([np.concatenate((np.cross(axis, site - origin), axis))
+                              for origin, axis in hinges], axis=1)
+        np.testing.assert_array_equal(ik.jacobian(q), reference)
+        np.testing.assert_array_equal(ik.fk(np.append(q, 0.04))[0], site)
+    with pytest.raises(ValueError):
+        ik.fk([0.5])

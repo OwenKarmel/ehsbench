@@ -95,6 +95,13 @@ def _chain(mjcf, site: str) -> tuple[list[_Link], np.ndarray, np.ndarray]:
     return links, _floats(site_element.get("pos"), (0, 0, 0)), _rot_wxyz(_floats(site_element.get("quat"), (1, 0, 0, 0)))
 
 
+def _cross_rows(a, b):
+    """Cross products of matching rows of two (n, 3) matrices."""
+    x, y, z = a.T
+    u, v, w = b.T
+    return np.array((y*w - z*v, z*u - x*w, x*v - y*u)).T
+
+
 class ArmIK:
     def __init__(self, mjcf=MJCF, base_pos=REFERENCE_BASE, base_quat_wxyz=(1.0, 0.0, 0.0, 0.0)):
         links, self.site_pos, self.site_rot = _chain(mjcf, SITE)
@@ -106,22 +113,27 @@ class ArmIK:
         if tuple(joints) != ARM_JOINTS:
             raise ValueError(f"{mjcf}: hinges to {SITE!r} are {joints}, expected {list(ARM_JOINTS)}")
         self.low, self.high = np.array([link.limits for link in links if link.joint]).T
+        self._axes = np.stack([link.axis for link in links if link.joint])
+        self._centered = not any(link.joint_pos.any() for link in links if link.joint)
         self.down = self.fk(READY)[1]
 
     def _frames(self, qpos):
         """World pose (position, rotation) of every link, and of each hinge as (anchor, world axis)."""
         pos, rot = np.zeros(3), np.eye(3)
         frames, hinges = {}, []
-        q = iter(np.asarray(qpos, float))
+        # SciPy evaluates a batch of rotations with a single Python call.
+        angles = np.asarray(qpos, float)[:len(self._axes), None]
+        if len(angles) != len(self._axes):
+            raise ValueError(f"Expected at least {len(self._axes)} joint coordinates")
+        turns = iter(Rotation.from_rotvec(self._axes * angles).as_matrix())
         for link in self.links:
             pos, rot = pos + rot @ link.pos, rot @ link.rot
             if link.joint:
-                anchor = pos + rot @ link.joint_pos
+                anchor = pos if self._centered else pos + rot @ link.joint_pos
                 axis = rot @ link.axis
-                angle = next(q)
-                turn = Rotation.from_rotvec(link.axis * angle).as_matrix()
-                pos = anchor + rot @ turn @ (-link.joint_pos)
-                rot = rot @ turn
+                rot = rot @ next(turns)
+                if not self._centered:
+                    pos = anchor + rot @ (-link.joint_pos)
                 hinges.append((anchor, axis))
             frames[link.name] = (pos, rot)
         return frames, hinges, (pos + rot @ self.site_pos, rot @ self.site_rot)
@@ -139,20 +151,27 @@ class ArmIK:
     def jacobian(self, qpos) -> np.ndarray:
         """6 x 6: the pinch site's linear (rows 0-2) and angular (rows 3-5) velocity per joint velocity."""
         _, hinges, (site, _) = self._frames(qpos)
-        return np.array([np.concatenate([np.cross(axis, site - anchor), axis]) for anchor, axis in hinges]).T
+        return self._jacobian(hinges, site)
+
+    @staticmethod
+    def _jacobian(hinges, site):
+        anchors, axes = np.asarray(hinges).transpose(1, 0, 2)
+        return np.concatenate((_cross_rows(axes, site - anchors), axes), axis=1).T
 
     def solve(self, target_pos, target_rot, start, iters: int = 300) -> tuple[np.ndarray, float, float]:
         """Joints reaching (target_pos, target_rot) from ``start``. Returns (q, position error m, angle error rad)."""
         qpos = np.clip(np.asarray(start, float), self.low, self.high)
         target_pos = np.asarray(target_pos, float)
+        damping = 1e-4 * np.eye(6)
         for _ in range(iters):
-            pos, rot = self.fk(qpos)
-            rot_error = 0.5 * sum(np.cross(rot[:, i], target_rot[:, i]) for i in range(3))
+            # Both the error and the Jacobian use this same chain evaluation.
+            _, hinges, (pos, rot) = self._frames(qpos)
+            rot_error = 0.5 * _cross_rows(rot.T, target_rot.T).sum(axis=0)
             error = np.concatenate([target_pos - pos, rot_error])
             if np.linalg.norm(error) < 1e-6:
                 break
-            jac = self.jacobian(qpos)
-            step = jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), error)
+            jac = self._jacobian(hinges, pos)
+            step = jac.T @ np.linalg.solve(jac @ jac.T + damping, error)
             qpos = np.clip(qpos + np.clip(step, -0.2, 0.2), self.low, self.high)
         pos, rot = self.fk(qpos)
         angle = Rotation.from_matrix(rot.T @ target_rot).magnitude()
