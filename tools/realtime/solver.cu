@@ -21,7 +21,7 @@ struct Inputs {
 };
 
 struct Plan {
-    unsigned unsupported, contacts;
+    unsigned unsupported, loops, contacts;
     uint2 index[256];
     uint2 touch[32];
 };
@@ -42,24 +42,25 @@ DEV bool supportedPatch(const IterativeSolveDataTGS& w, const Batch& b, unsigned
 
 DEV bool supportedArm(Art* a, unsigned i) {
     const auto& body = a->mArticulationBlocks[0];
-    if (body.mNumLinks[i] != 11 || body.mTotalDofs[i] != 9 || body.mNumMimicJoints[i] ||
+    if (body.mNumLinks[i] < 2 || body.mNumLinks[i] > maxLinks || body.mTotalDofs[i] >= maxLinks || body.mNumMimicJoints[i] ||
         body.mNumFixedTendons[i] || body.mNumSpatialTendons[i] || body.mTotalSelfConstraintCount ||
         (body.mFlags[i] & PxArticulationFlag::eFIX_BASE) || body.mStateDirty[i])
         return false;
-    for (int j = 1; j <= 10; ++j) {
+    unsigned n = body.mNumLinks[i], dof = 0;
+    unsigned fork = a->mArticulationLinkBlocks[n-1].mParents[i];
+    if (fork >= n-1) return false;
+    for (unsigned j = 1; j < n; ++j) {
         auto& link = a->mArticulationLinkBlocks[j];
-        if (link.mParents[i] != parentOf(j) || link.mDofs[i] != (j == 7 ? 0 : 1) || link.mNbStaticJoints[i])
-            return false;
-        if (j == 7) continue;
-        if (link.mJointOffset[i] != dofOf(j)) return false;
-        if (link.mJointType[i] !=
-            (j < 7 ? PxArticulationJointType::eREVOLUTE_UNWRAPPED : PxArticulationJointType::ePRISMATIC))
-            return false;
-        auto& q = a->mArticulationDofBlocks[dofOf(j)];
+        if (link.mParents[i] != min(j-1, fork) || link.mNbStaticJoints[i]) return false;
+        if (!link.mDofs[i]) continue;
+        if (link.mDofs[i] != 1 || link.mJointOffset[i] != dof || dof >= body.mTotalDofs[i]) return false;
+        if (link.mJointType[i] != PxArticulationJointType::eREVOLUTE_UNWRAPPED &&
+            link.mJointType[i] != PxArticulationJointType::ePRISMATIC) return false;
+        auto& q = a->mArticulationDofBlocks[dof++];
         auto& c = q.mConstraintData;
         if (q.mMotion[i] != PxArticulationMotion::eLIMITED || c.mMaxEffort[i] > 0.f) return false;
     }
-    return true;
+    return dof == body.mTotalDofs[i];
 }
 
 // Decide before skipping any launch. A scene that does not match this
@@ -74,7 +75,7 @@ extern "C" __global__ void inspect(Inputs in, Plan* plan) {
     if (d.numIslands != 1 || n < 2 || n > NB || d.numSlabs < 32 || d.numSlabs > SLABS || d.numBatches > 256 ||
         d.numArticBatches > 8 || (d.numArticBatches && !in.a) || i.mBodyStartIndex != 1 ||
         i.mBodyCount != n - 1 || i.mNumPartitions != 1 || i.mBatchStartIndex ||
-        i.mNumPositionIterations != 192 || i.mNumVelocityIterations != 1 || i.mArticulationCount > 2 ||
+        i.mNumPositionIterations < 3 || i.mNumVelocityIterations != 1 || i.mArticulationCount > 2 ||
         i.mSelfArtiBatchCount || (!in.a && i.mArticulationCount != 0) ||
         (in.a && (in.a->nbArticulations != i.mArticulationCount ||
                   !in.a->isExternalForcesEveryTgsIterationEnabled))) {
@@ -116,7 +117,7 @@ extern "C" __global__ void inspect(Inputs in, Plan* plan) {
         }
         if (b.constraintType != PxgSolverConstraintDesc::eARTICULATION_CONTACT || b.mDescStride != 1 ||
             first == b.bodyBNodeIndex[0].isArticulation() || !rigid || rigid >= n ||
-            arm >= i.mArticulationCount || link >= 11 || decode(slot - stride) / d.numSlabs != rigid - 1)
+            arm >= i.mArticulationCount || link >= in.a->mArticulationBlocks[0].mNumLinks[arm] || decode(slot - stride) / d.numSlabs != rigid - 1)
             atomicOr(&bad, 256u);
         else {
             auto& h = w.blockContactHeaders[b.mConstraintBatchIndex];
@@ -143,6 +144,7 @@ extern "C" __global__ void inspect(Inputs in, Plan* plan) {
     }
     __syncthreads();
     if (!t) {
+        plan->loops = i.mNumPositionIterations - 2;
         plan->contacts = total;
         plan->unsupported = bad | (total > (d.numArticBatches ? 192u : 256u) ? 32u : 0u);
     }

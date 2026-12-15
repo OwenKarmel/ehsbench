@@ -1,6 +1,44 @@
-# Real-time Isaac Sim control
+# Isaac Lab GPU acceleration
 
-This opt-in EHSBench mode runs one headless scene on the RTX 5060. Each 30 Hz command still advances Isaac Sim by eight 1/240 s physics steps with the original 192 position iterations and one velocity iteration. It serves the `EHSBenchEnv` state and joint-command API. Camera rendering, VR display, Gym training observations and per-tick training logs are outside this mode.
+The shared launcher supports Isaac Lab scripts that create their app with `AppLauncher`. In the pinned Arena runtime use `tools/realtime/run.sh --lab my_script.py` or `tools/realtime/run.sh --lab -m package.module`. It sets CPU physics worker count to zero unless explicitly set, installs the process-local GPU adapter on the first simulation step and reports kernel counts on close. It leaves native controls, camera cadence and episode handling in place.
+
+## Solver paths and validation
+
+The fused solver reads the iteration count, joint offsets, fixed links and parent links from PhysX. It can fuse a single partition with up to two floating articulations shaped as serial chains with optional terminal branches, limited single-axis joints and up to 14 links per articulation.
+
+For articulated scenes with other constraint layouts, the adapter can submit each repeated TGS position iteration as a CUDA graph. It learns the iteration boundary from the original kernel stream. Partition solves and the articulation updates between them stay in order. After the final partition, two recognized kernel sequences allow rigid body and articulation updates to run concurrently. Both branches finish before the next iteration. Other recognized sequences run serially. PhysX still supplies all kernel parameters, friction settings, timestep values and partition indices. The graph contains no simulation results. Contact layouts can change at every step.
+
+The cache holds up to 512 entries per solver thread. A new combination of kernel functions, launch dimensions, shared memory sizes and argument bytes runs directly first. Reuse requires an exact match. Unrecognized launches or iterations over 64 calls flush any queued prefix in order and continue with ordinary launches. The velocity solve and writeback always use the original path.
+
+| Counter | Meaning |
+| --- | --- |
+| `fused` | Steps using the fused single-partition kernel |
+| `graph_steps` | Steps with at least one graph submission |
+| `graph_iterations` | Position iterations submitted as graphs |
+| `multi_partition_iterations` | Graph iterations containing multiple partition solves |
+| `stock` | Steps without either optimization, including cache warmup |
+| `last_fallback` | Last reason, including 64 for a sequence mismatch and 512 for a cold graph cache |
+
+To test partition ordering, changing parameters and fallback on an unexpected kernel, run the following commands inside the Arena container with the CUDA toolkit used by the build. Reserve the GPU before testing.
+
+```bash
+g++ -std=c++17 -I.cache/realtime-build/cuda-12.8.1/include tests/partition_graphs.cpp -ldl -l:libcuda.so.1 -o /tmp/test-partitions
+tools/realtime/run.sh /tmp/test-partitions
+```
+
+### Measured coverage
+
+On the RTX 5060, the two-camera seed 0 DROID `banana_in_bowl` oracle succeeded in both fresh processes. Joint positions and speeds, link transforms and velocities, and the banana and bowl transforms and velocities matched exactly at every one of 1,152 physics steps. The adapter submitted graphs on 1,098 of those steps. Of 34,038 graph iterations, 16,957 contained multiple partition solves. The remaining 54 steps used ordinary launches. These counts exclude reset.
+
+The traced 9.6 s episode took 22.62 s in stock Isaac Sim and 22.81 s with graphs. Both runs were about 0.42× real time. In a separate instrumented episode, four of every eight physics steps used each path. CUDA events from solver velocity initialization to the start of constraint conclusion averaged 6.31 ms for stock and 5.42 ms for the graph path (576 samples each). The 14% reduction in this portion of the solve did not translate to an end-to-end speedup in the traced comparison. The headless EHSBench lift still used the fused kernel for all 2,288 steps and matched its stock trace exactly.
+
+## VR follower
+
+Use `REALTIME=1 tools/launch_vr.sh lift_tube right 0` with the existing VR dependencies. The default three cameras can be selected explicitly with `CAMERAS="top right_wrist side"`. Use `CAMERAS=""` only when an external viewer supplies the visuals. In a local backend replay of the lift with JPEG encoding, the three cameras at 8 Hz achieved 0.70–0.72×, versus 1.14× without cameras. This excludes ROS transport and headset display.
+
+## EHSBench control
+
+This opt-in EHSBench mode runs one headless scene on the RTX 5060. Each 30 Hz command still advances Isaac Sim by eight 1/240 s physics steps with the original 192 position iterations and one velocity iteration. It serves the `EHSBenchEnv` state and joint-command API. The headless benchmark excludes rendering, training observations and training logs.
 
 ## Run on the Linux host
 
@@ -22,7 +60,7 @@ tools/realtime/docker.sh --scripted --pace --require-realtime
 
 The pacing loop sleeps when ahead and keeps every physics step when behind. The benchmark reports wall time after reset and settling, the measured physics clock advance, work per tick, and the number of ticks over 33.33 ms. With pacing, the real-time check fails if cumulative lag ever exceeds one control tick. Without pacing, it requires at least 1.0 simulated second per wall second. A full scripted run must also lift the tube successfully on tick 286.
 
-On the Ryzen 7 5700X and RTX 5060, the 9.533 s lift took 79.691 s in stock Isaac Sim, **7.498 s unpaced** (1.27× real time) and **9.539 s paced**. These timings exclude tracing. Three paced ticks took over 33.33 ms, with a worst accumulated lag of 5.56 ms. This is a soft real-time mode. An expensive policy or other GPU users can consume that margin.
+The generalized build matched the stock lift over 2,288 physics steps and ran at 1.055× including state capture on the Ryzen 7 5700X and RTX 5060. Individual ticks can exceed budget.
 
 ## Check physics against stock Isaac Sim
 
@@ -38,15 +76,6 @@ The first command runs the stock simulator in a fresh process. The second replay
 
 The same comparison works with the default moving-arm commands. Pass the same `--task` and `--seed` on both sides. For example, use `--seed 3 --steps 120` on the baseline and `--seed 3` on the replay. The saved action count determines replay length.
 
-These fresh-process comparisons on the RTX 5060 had zero differing samples and zero solver fallbacks.
-
-| Task | Input | Seed | Physics steps |
-| --- | --- | ---: | ---: |
-| `lift_tube` | Successful scripted grasp and lift | 0 | 2,288 |
-| `lift_tube` | Moving arms and grippers | 3 | 960 |
-| `lift_bottle` | Moving arms and grippers | 7 | 360 |
-| `pick_place_tube` | Moving arms and grippers | 7 | 360 |
-
 ## Use with an EHSBench policy
 
 Inside the Arena environment, wrap the normal Python command with `tools/realtime/run.sh`. For a policy in `my_policy.py`, use the following command from the repository root.
@@ -61,7 +90,7 @@ The wrapper sets a process-local `LD_PRELOAD`. It leaves Isaac Sim's installatio
 
 The accelerator distributes triangle tests across GPU threads and preserves contact ordering. After each transform update, a separate CUDA stream computes mesh contact candidates from a snapshot. The live collision step checks the pair, transforms and geometry before using the candidates. A mismatch invokes the original collision routine.
 
-The adapter checks the constraint layout before combining intermediate TGS position iterations. PhysX retains the first and last position iterations, velocity solve and final writeback. Unsupported layouts stay on stock kernels and can be slower. The reported `fused` and `fallback` counts expose this behavior.
+The adapter checks the constraint layout before combining intermediate TGS position iterations. PhysX retains the first and last position iterations, velocity solve and final writeback. See the solver counters above for the path used on each workload.
 
 When EHSBench launches Kit, the mode sets `/persistent/physics/numThreads=0` for the single GPU scene. If you supply an existing app, pass that setting at launch for comparable timing. Arena evaluates task progress once per control tick and handles episode boundaries. The fast path skips repeated writes of unchanged implicit actuator targets and unused training bookkeeping.
 

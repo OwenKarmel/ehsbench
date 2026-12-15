@@ -13,11 +13,14 @@ VRLB="${VRLB:-$HOME/vr-leader-bench}"; ARENA="${ARENA:-$HOME/IsaacLab-Arena}"
 log="${LOG:-$here/logs/vr_follower.log}"; mkdir -p "$(dirname "$log")"
 source "$VRLB/tools/isaacsim_ros2_env.sh" "$ARENA"
 
-cams=(top "${arm}_wrist" side)
+# Keep camera selection independent of the physics implementation.
+read -ra cams <<<"${CAMERAS-top ${arm}_wrist side}"
+launcher=()
+if [[ ${REALTIME:-0} == 1 ]]; then launcher=("$here/tools/realtime/run.sh"); fi
 args=(); for c in "${cams[@]}"; do args+=(--camera "/follower/$c/image_raw/compressed"); done
 
 PYTHONPATH="$here:$VRLB${PYTHONPATH:+:$PYTHONPATH}" CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$gpu" \
-    "$ARENA/.venv/bin/python" -m ehsbench.vr_follower --task "$task" --arm "$arm" --cameras "${cams[@]}" >"$log" 2>&1 &
+    "${launcher[@]}" "$ARENA/.venv/bin/python" -m ehsbench.vr_follower --task "$task" --arm "$arm" --cameras "${cams[@]}" >"$log" 2>&1 &
 follower=$!
 trap 'kill $follower 2>/dev/null; wait $follower 2>/dev/null' EXIT
 echo "follower pid $follower (log: $log); waiting for the scene to build..."

@@ -184,7 +184,9 @@ def run(env, args, reference=None) -> dict:
         after = env.realtime.counts()
         summary.update(mesh=after.mesh - before.mesh, fused=after.fused - before.fused,
                        fallback=after.stock - before.stock, last_fallback=after.last_fallback)
-        if after.fused == before.fused:
+        for field in ("graph_steps", "graph_iterations", "multi_partition_iterations"):
+            summary[field] = getattr(after, field) - getattr(before, field)
+        if after.fused == before.fused and not summary["graph_steps"]:
             raise RuntimeError(f"No accelerated solver steps. GPU kernel counts were {after}")
     if tracing:
         actual = {name: np.stack([s[name] for s in records]) for name in records[0]}

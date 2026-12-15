@@ -21,7 +21,7 @@ struct Coupled : Smem {
     V impulse[8];
     Grasp touch[8];
 };
-static_assert(sizeof(Coupled) <= 90000, "too big");
+static_assert(sizeof(Coupled) <= 100352, "too big");
 DEV unsigned decode(unsigned n) { return (n / 96) * 32 + n % 32; }
 
 // Both arm warps exchange the same four barriers with the six rigid-body
@@ -50,7 +50,7 @@ __device__ __noinline__ void coupledArms(Inputs in, const Plan* plan, Coupled& g
         }
     }
     // Reserve a warp for articulation contacts. Each such patch occupies
-    // one slab in the bench scene, ordered by the partitioner's slab ID.
+    // one slab in the supported layout, ordered by the partitioner's slab ID.
     bool touching = warp == 7 && lane < moving;
     unsigned ci = 0, link = 0, ai = 0, ri = 0, di = 0;
     bool firstArm = false;
@@ -118,7 +118,7 @@ __device__ __noinline__ void coupledArms(Inputs in, const Plan* plan, Coupled& g
                 arm.propagate();
             }
             __syncwarp();
-            if (lane < 11) arm.integrate(lane, dt, armId);
+            if (lane < arm.n) arm.integrate(lane, dt, armId);
             __syncwarp();
         }
         elapsed += dt;
@@ -132,7 +132,7 @@ __device__ __noinline__ void coupledArms(Inputs in, const Plan* plan, Coupled& g
     if (touching) group.touch[lane].flush(w, w.blockConstraintBatch[ci], 0);
     if (touching) sh.body[ri].write(pool + ci * 192 + (firstArm ? 96 : 0), 32);
 }
-// One block is enough for a single bench. Warp reductions must follow
+// One block is enough for a small island. Warp reductions must follow
 // PhysX's remapped slot order even when most slots are empty.
 template <bool coupled> DEV void solveRigids(Inputs in, const Plan* plan) {
     extern __shared__ __align__(16) char scratch[];

@@ -14,4 +14,8 @@ export EHSBENCH_REALTIME="$dir"
 export LD_PRELOAD="$dir/libehsbench.so${LD_PRELOAD:+:$LD_PRELOAD}"
 export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
 if (( $# == 0 )); then set -- python -m ehsbench.arena.benchmark; fi
+if [[ ${1:-} == --lab ]]; then
+    shift
+    exec "${ISAACLAB_PATH:?Set ISAACLAB_PATH}/isaaclab.sh" -p "$root/ehsbench/arena/accelerator.py" "$@"
+fi
 exec "$@"

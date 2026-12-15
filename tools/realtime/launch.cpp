@@ -7,11 +7,13 @@
 #include <cstring>
 #include <cstdio>
 #include <string>
+#include <cstddef>
+#include <unordered_map>
 
 namespace {
 using Launch = decltype(&cuLaunchKernel);
 std::atomic<bool> enabled{false}, clearTopology{true};
-std::atomic<uint64_t> meshCalls{0}, fusedCalls{0}, stockCalls{0}, lastReason{0};
+std::atomic<uint64_t> midphaseCalls{0}, meshCalls{0}, fusedCalls{0}, stockCalls{0}, lastReason{0};
 std::string directory;
 
 template <class T> T arg(void** args, int i) {
@@ -38,7 +40,7 @@ struct Inputs {
     float bias, invDt;
 };
 static_assert(sizeof(Inputs) == 48);
-constexpr int iterations = 192;
+
 constexpr const char* phases[] = {"applyTGSSubstepGravity",
                                   "artiApplyTgsSubstepForces",
                                   "artiPropagateImpulses2TGS",
@@ -98,7 +100,7 @@ struct Kernels {
         CHECK(cuModuleGetFunction(&capture, mesh, "capturePair"));
         CHECK(cuModuleGetFunction(&inspect, solver, "inspect"));
         CHECK(cuModuleGetFunction(&solve, solver, "solve"));
-        CHECK(cuFuncSetAttribute(solve, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 90000));
+        CHECK(cuFuncSetAttribute(solve, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 100352));
         CHECK(cuStreamCreate(&aux, CU_STREAM_NON_BLOCKING));
         CHECK(cuEventCreate(&ready, CU_EVENT_DISABLE_TIMING));
         CHECK(cuEventCreate(&finished, CU_EVENT_DISABLE_TIMING));
@@ -118,6 +120,7 @@ struct Kernels {
         p[15] = &convexWork;
         p[16] = &topology;
         if (clearTopology.exchange(false)) CHECK(cuMemsetD8Async(topology, 0, 4 << 20, st));
+        midphaseCalls++;
         CHECK(launch(listTriangles, (n + 1) / 2, 1, 1, 32, 2, 1, 0, st, p, nullptr));
         CHECK(launch(testTriangles, 128, n, 1, 256, 1, 1, 0, st, p, nullptr));
         CHECK(launch(countTriangles, n, 1, 1, 512, 1, 1, 0, st, p, nullptr));
@@ -178,6 +181,8 @@ struct Kernels {
     }
 };
 
+#include "partitions.hpp"
+
 struct Sequence {
     CUstream stream = nullptr;
     CUfunction order[cycle]{};
@@ -212,8 +217,11 @@ struct Sequence {
         }
         if (std::strcmp(name, (length == cycle ? phases : asleep)[phase])) {
             prepared = false;
-            stockCalls++;
-            lastReason = 64;
+            if (length == cycle && phase >= 2) graphs.begin(st, !std::strcmp(name, phases[cycle - 1]));
+            else {
+                stockCalls++;
+                lastReason = 64;
+            }
             return false;
         }
         bool ok = true;
@@ -225,7 +233,7 @@ struct Sequence {
                 in.core = arg<CUdeviceptr>(args, 0);
                 in.shared = arg<CUdeviceptr>(args, 1);
                 std::memcpy(in.gravity, args[2], sizeof(in.gravity));
-                in.loops = iterations - 2;
+                in.loops = 0;
                 break;
             case 1:
                 in.articulation = arg<CUdeviceptr>(args, 0);
@@ -244,8 +252,11 @@ struct Sequence {
             }
         if (!ok) {
             prepared = false;
-            stockCalls++;
-            lastReason = 128;
+            if (length == cycle) graphs.begin(st);
+            else {
+                stockCalls++;
+                lastReason = 128;
+            }
             return false;
         }
         order[phase++] = f;
@@ -258,6 +269,11 @@ Kernels kernels;
 
 CUresult dispatch(Launch launch, CUfunction f, unsigned gx, unsigned gy, unsigned gz, unsigned bx,
                   unsigned by, unsigned bz, unsigned sm, CUstream st, void** args, void** extra) {
+    if (graphs.active) {
+        bool consumed = false;
+        CHECK(graphs.observe(launch, f, gx, gy, gz, bx, by, bz, sm, st, args, extra, consumed));
+        if (consumed) return CUDA_SUCCESS;
+    }
     if (args && !extra && enabled.load(std::memory_order_relaxed)) {
         if (seq.remaining && st == seq.stream) {
             if (f != seq.order[seq.phase]) {
@@ -293,18 +309,26 @@ CUresult dispatch(Launch launch, CUfunction f, unsigned gx, unsigned gy, unsigne
                 CHECK(kernels.init());
                 void* params[] = {&seq.in, &kernels.plan};
                 CHECK(launch(kernels.inspect, 1, 1, 1, 256, 1, 1, 0, st, params, nullptr));
-                unsigned reason = 0;
-                CHECK(cuMemcpyDtoHAsync(&reason, kernels.plan, sizeof(reason), st));
+                struct { unsigned reason, loops; } check{};
+                CHECK(cuMemcpyDtoHAsync(&check, kernels.plan, sizeof(check), st));
                 CHECK(cuStreamSynchronize(st));
-                if (!reason) {
-                    CHECK(launch(kernels.solve, 3, 1, 1, 256, 1, 1, 90000, st, params, nullptr));
+                if (!check.reason) {
+                    seq.in.loops = check.loops;
+                    CHECK(launch(kernels.solve, 3, 1, 1, 256, 1, 1, 100352, st, params, nullptr));
                     seq.remaining = seq.length * seq.in.loops - 1;
                     seq.phase = 1;
                     fusedCalls++;
                     return CUDA_SUCCESS;
                 }
-                stockCalls++;
-                lastReason = reason;
+                if (seq.length == cycle) {
+                    // The first iteration has already finished. Let the
+                    // current iteration run normally before batching.
+                    graphs.begin(st);
+                }
+                else {
+                    stockCalls++;
+                    lastReason = check.reason;
+                }
             }
         }
     }
@@ -314,10 +338,14 @@ CUresult dispatch(Launch launch, CUfunction f, unsigned gx, unsigned gy, unsigne
 
 extern "C" void ehsEnable(const char* path) {
     if (path && !enabled.load()) directory = path;
-    if (!path) kernels.stop();
+    if (!path) {
+        kernels.stop();
+        graphs.clear();
+    }
     clearTopology.store(true);
     enabled.store(path != nullptr);
 }
+extern "C" uint64_t ehsMidphaseCount() { return midphaseCalls.load(); }
 extern "C" void ehsStats(uint64_t* out) {
     out[0] = meshCalls.load();
     out[1] = fusedCalls.load();
@@ -330,4 +358,11 @@ extern "C" CUresult CUDAAPI cuLaunchKernel(CUfunction f, unsigned gx, unsigned g
     static auto orig = reinterpret_cast<Launch>(dlsym(RTLD_NEXT, "cuLaunchKernel"));
     if (!orig) return CUDA_ERROR_NOT_INITIALIZED;
     return dispatch(orig, f, gx, gy, gz, bx, by, bz, sm, st, args, extra);
+}
+
+
+extern "C" void ehsGraphStats(uint64_t* out) {
+    out[0] = graphSteps.load();
+    out[1] = graphIterations.load();
+    out[2] = multiIterations.load();
 }

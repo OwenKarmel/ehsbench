@@ -1,6 +1,7 @@
 // Portions adapted from NVIDIA PhysX. See LICENSE-PhysX.txt for terms.
-// The two B601-RS trees have six revolutes, a fixed wrist and three
-// prismatic joints. Each has a single degree of freedom or none.
+// A serial tree with optional terminal siblings. The link table supplies
+// parent indices, fixed links and joint offsets, including any fixed adapter.
+constexpr unsigned maxLinks = 14;
 // Constraint updates follow internalConstraints2.cu and forwardDynamic2.cu.
 
 using LinkBlock = PxgArticulationBlockLinkData;
@@ -106,33 +107,42 @@ struct Link {
         storeSpatialVector(b.mScratchDeltaV, scratch, i);
     }
 };
-__device__ constexpr unsigned parentOf(unsigned j) { return j > 7 ? 7 : j - 1; }
-__device__ constexpr unsigned dofOf(unsigned j) { return j > 7 ? j - 2 : j - 1; }
 DEV V translate(const Vec& v, const V& x) {
     return Dy::FeatherstoneArticulation::translateSpatialVector(v, x);
 }
 struct Arm {
-    Link l[11];
-    Dof d[9];
+    unsigned n, nd, branch, joint[maxLinks];
+    DEV unsigned parentOf(unsigned j) const { return min(j-1, branch); }
+    DEV unsigned dofOf(unsigned j) const { return joint[j]; }
+    Link l[maxLinks];
+    Dof d[maxLinks-1];
     PxTransform pose;
     PxQuat prev, delta;
     Dy::SpatialMatrix inertia;
     PxSpatialMatrix hand;
     V rootExt;
-    unsigned contacts[11], joints;
+    unsigned contacts[maxLinks], joints;
     DEV void load(Inputs in, unsigned a) {
         unsigned i = threadIdx.x % 32;
         auto& ac = *in.a->mArticulationBlocks;
-        if (i < 9) d[i].load(in.a->mArticulationDofBlocks[i], a, in.s->stepDt);
+        auto* tree = in.a->mArticulationLinkBlocks;
+        if (!i) {
+            n = ac.mNumLinks[a];
+            nd = ac.mTotalDofs[a];
+            branch = tree[n-1].mParents[a];
+        }
+        __syncwarp();
+        if (i && i < n) joint[i] = tree[i].mDofs[a] ? tree[i].mJointOffset[a] : ~0u;
+        if (i < nd) d[i].load(in.a->mArticulationDofBlocks[i], a, in.s->stepDt);
         auto* links = in.a->mArticulationLinkBlocks;
-        if (i < 11) {
+        if (i < n) {
             l[i].load(links[i], a);
             contacts[i] = links[i].mNbStaticContacts[a];
         }
         if (!i) {
             joints = links->mNbStaticJoints[a];
             loadSpatialMatrix(ac.mInvSpatialArticulatedInertia, a, inertia);
-            loadSpatialMatrix(links[7].mSpatialResponseMatrix, a, hand);
+            loadSpatialMatrix(links[branch].mSpatialResponseMatrix, a, hand);
             pose = loadSpatialTransform(links->mAccumulatedPose, a);
             prev = loadSpatialTransform(links->mPreTransform, a).q;
             delta = loadQuat(links->mDeltaQ, a);
@@ -143,15 +153,15 @@ struct Arm {
         __syncwarp();
         unsigned i = threadIdx.x % 32;
         auto* links = in.a->mArticulationLinkBlocks;
-        if (i < 9) d[i].store(in.a->mArticulationDofBlocks[i], a);
-        if (i < 11) l[i].store(links[i], a);
+        if (i < nd) d[i].store(in.a->mArticulationDofBlocks[i], a);
+        if (i < n) l[i].store(links[i], a);
         if (!i) {
             storeSpatialTransform(links->mAccumulatedPose, a, pose);
             links->mDeltaQ[a] = make_float4(delta.x, delta.y, delta.z, delta.w);
         }
     }
     DEV V up(unsigned j, V imp, float force, float& st) {
-        if (j != 7) {
+        if (joint[j] != ~0u) {
             auto& q = d[dofOf(j)];
             st = force - q.motion.innerProduct(imp);
             imp += q.IsInvD * st;
@@ -160,7 +170,7 @@ struct Arm {
     }
     DEV V down(unsigned j, V p, float st, float& vel) {
         V y = translate(-l[j].rw, p);
-        if (j != 7) {
+        if (joint[j] != ~0u) {
             auto& q = d[dofOf(j)];
             vel = q.inv * (st - q.Is.innerProduct(y));
             y += q.motion * vel;
@@ -176,31 +186,31 @@ struct Arm {
         const auto* z = b.zAForces;
         const auto* f = b.jointForce;
 
-#pragma unroll
-        for (int j = 10; j > 0; --j) {
+#pragma unroll 2
+        for (int j = n-1; j > 0; --j) {
             V imp = z[j] * dt + l[j].imp;
             float st = 0.f;
-            auto y = up(j, imp, j != 7 ? f[dofOf(j)] * dt : 0.f, st);
-            if (j != 7) d[dofOf(j)].extvel = st;
+            auto y = up(j, imp, joint[j] != ~0u ? f[dofOf(j)] * dt : 0.f, st);
+            if (joint[j] != ~0u) d[dofOf(j)].extvel = st;
             l[parentOf(j)].imp += y;
         }
         rootExt = -(z[0] * dt + l[0].imp);
         l[0].extacc = inertia * rootExt;
-        for (int j = 1; j <= 10; j++) {
+        for (int j = 1; j < n; j++) {
             float v = 0;
-            float st = j == 7 ? 0.f : d[dofOf(j)].extvel;
+            float st = joint[j] == ~0u ? 0.f : d[dofOf(j)].extvel;
             l[j].extacc = down(j, l[parentOf(j)].extacc, st, v);
-            if (j != 7) d[dofOf(j)].extvel = v;
+            if (joint[j] != ~0u) d[dofOf(j)].extvel = v;
         }
     }
     DEV void external(unsigned t) {
-        if (t < 11) {
+        if (t < n) {
             auto& k = l[t];
             k.v += k.extacc;
             k.sv += k.extacc;
             k.cf += t ? k.extacc : rootExt;
             k.imp = V::Zero();
-            if (t < 9) d[t].dq += d[t].extvel;
+            if (t < nd) d[t].dq += d[t].extvel;
         }
     }
 };
@@ -209,7 +219,7 @@ struct Arm {
 
 struct ArmSolver : Arm {
     Mount mount;
-    float st[11];
+    float st[maxLinks];
     __device__ __noinline__ void ext(Inputs in, unsigned a, int j, V& child, V& imp, V& dv, float elapsed,
                                      unsigned nj = 0) {
         auto& link = in.a->mArticulationLinkBlocks[j];
@@ -222,7 +232,7 @@ struct ArmSolver : Arm {
         V par = dvParent + l[p].v;
         V dv = translate(-l[j].rw, dvParent);
         V imp = V::Zero();
-        if (j != 7) {
+        if (joint[j] != ~0u) {
             auto& q = d[dofOf(j)];
             float del = q.inv * ((coupled ? st[j] : 0.f) - q.Is.innerProduct(dv));
             dv = dv + (V::Zero() + q.motion * del);
@@ -254,8 +264,8 @@ struct ArmSolver : Arm {
     // from internal constraints, in descending link order as in PhysX.
     DEV V defer() {
 
-#pragma unroll
-        for (int j = 10; j > 0; --j) {
+#pragma unroll 2
+        for (int j = n-1; j > 0; --j) {
             auto& k = l[j];
             k.si += k.imp;
             st[j] = 0.f;
@@ -279,33 +289,31 @@ struct ArmSolver : Arm {
         // Keep one copy of the drive and limit calculation in the hot
         // loop. It shares the instruction cache with the rigid contacts.
 #pragma unroll 1
-        for (int i = 1; i <= 7; i++) dv = constraint<coupled>(in, a, i, dv, elapsed);
+        for (int i = 1; i <= branch; i++) dv = constraint<coupled>(in, a, i, dv, elapsed);
         // PhysX traverses the children in reverse order with a stack.
         // Recompute the wrist response after each sibling.
         V base = dv;
 
-#pragma unroll
-        for (int k = 10; k >= 8; k--) {
+#pragma unroll 2
+        for (int k = n-1; k > int(branch); k--) {
             constraint<coupled>(in, a, k, dv, elapsed);
             back<coupled>(k);
-            dv = base + hand * (-l[7].imp);
+            dv = base + hand * (-l[branch].imp);
         }
 
-#pragma unroll
-        for (int i = 7; i > 0; i--) back<coupled>(i);
+#pragma unroll 2
+        for (int i = branch; i > 0; i--) back<coupled>(i);
         if (coupled) l[0].imp += root;
     }
 
-    float newVelocity[11];
+    float newVelocity[maxLinks];
     DEV void propagate() {
         V root = -l[0].imp;
         V dv = inertia * root;
         l[0].scratch = dv;
-#pragma unroll
-        for (int j = 1; j <= 6; j++) dv = l[j].scratch = down(j, dv, st[j], newVelocity[j]);
-        dv = l[7].scratch = translate(-l[7].rw, dv);
-#pragma unroll
-        for (int j = 8; j <= 10; j++) l[j].scratch = down(j, dv, st[j], newVelocity[j]);
+#pragma unroll 2
+        for (int j = 1; j <= branch; j++) dv = l[j].scratch = down(j, dv, st[j], newVelocity[j]);
+        for (int j = branch+1; j < n; j++) l[j].scratch = down(j, dv, st[j], newVelocity[j]);
     }
     DEV void integrate(unsigned j, float dt, unsigned a) {
         auto& k = l[j];
@@ -317,7 +325,7 @@ struct ArmSolver : Arm {
             V motion = k.v * dt;
             k.pm += motion;
             k.dm += motion;
-            if (j != 7) {
+            if (joint[j] != ~0u) {
                 auto& q = d[dofOf(j)];
                 q.dq += newVelocity[j];
                 q.q += q.dq * dt;
@@ -372,7 +380,7 @@ DEV void solveArm(Inputs in, unsigned a) {
             arm.propagate();
         }
         __syncwarp();
-        if (t < 11) arm.integrate(t, dt, a);
+        if (t < arm.n) arm.integrate(t, dt, a);
         __syncwarp();
         elapsed += dt;
     }

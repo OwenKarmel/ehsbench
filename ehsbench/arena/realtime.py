@@ -1,41 +1,13 @@
-"""Opt-in, headless single-environment acceleration for the EHSBench Isaac Sim build."""
+"""Adapt the EHSBench control API to the shared physics accelerator."""
 
 from __future__ import annotations
 
-import ctypes
-import hashlib
-import os
 from functools import partial
-from pathlib import Path
-from typing import NamedTuple
 
-# The launch arguments and device structures are private to this exact plugin.
-PHYSX_GPU_SHA256 = "df06853fa8ddeaca0070f9a350439818ed5a949ad1c446eb4cddc1dd09739867"
+from .accelerator import Accelerator
 
 
-class Counts(NamedTuple):
-    mesh: int
-    fused: int
-    stock: int
-    last_fallback: int
-
-
-def _check_plugin() -> None:
-    paths = set()
-    for mapping in Path("/proc/self/maps").read_text().splitlines():
-        parts = mapping.split(maxsplit=5)
-        if len(parts) == 6 and "libPhysXGpu_64.so" in parts[5]:
-            paths.add(Path(parts[5]))
-    if len(paths) != 1:
-        raise RuntimeError(f"Expected one loaded Isaac Sim GPU PhysX plugin, found {paths}")
-    plugin = paths.pop()
-    with plugin.open("rb") as f:
-        digest = hashlib.file_digest(f, "sha256").hexdigest()
-    if digest != PHYSX_GPU_SHA256:
-        raise RuntimeError(f"Unsupported GPU PhysX plugin {plugin} ({digest})")
-
-
-class Realtime:
+class Realtime(Accelerator):
     """Headless EHSBench control. Arena manages resets, settling and episode boundaries."""
 
     def __init__(self, env, directory: str):
@@ -43,20 +15,8 @@ class Realtime:
         import warp as wp
 
         base = env.env.unwrapped
-        physics = base.cfg.sim.physics
-        if (env.cameras_on or base.num_envs != 1 or base.cfg.decimation != 8 or base.physics_dt != 1 / 240
-                or physics.solver_type != 1 or physics.max_position_iteration_count != 192
-                or physics.max_velocity_iteration_count != 1 or physics.gpu_max_num_partitions != 1
-                or base._physics_handles_decimation
-                or not str(base.device).startswith("cuda") or torch.cuda.get_device_capability(base.device) != (12, 0)):
-            raise RuntimeError("Real-time mode requires one headless EHSBench scene, cameras off, "
-                               "240 Hz, 192 TGS iterations and an sm_120 GPU")
-        _check_plugin()
-        self._api = ctypes.CDLL(None)
-        self._api.ehsEnable.argtypes = [ctypes.c_char_p]
-        self._api.ehsEnable.restype = None
-        self._api.ehsStats.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
-        self._api.ehsStats.restype = None
+        if base.num_envs != 1 or base._physics_handles_decimation:
+            raise RuntimeError("The control adapter requires one environment with Lab decimation")
         self._state = StateReader(env)
         self._env = env
         self._assets = [*env.arms.values(), *(env.scene[k] for k in self._state.objects)]
@@ -72,12 +32,15 @@ class Realtime:
         # already includes both mimic joints and applies the gripper slew.
         self._ids = wp.array([0], dtype=wp.int32, device=base.device)
         self._targets = []
+        offset = 0
         for name, arm in env.arms.items():
-            if env.joint_ids[name] != list(range(9)):
-                raise RuntimeError("Real-time mode needs the original B601-RS joint order")
             target = arm.data.joint_pos_target.torch
-            self._targets.append((arm.root_view, target, wp.from_torch(target)))
-        self._api.ehsEnable(os.fsencode(directory))
+            end = offset + target.shape[1]
+            if env.joint_ids[name] != list(range(target.shape[1])):
+                raise RuntimeError("Position targets must be in native joint order")
+            self._targets.append((arm.root_view, target, wp.from_torch(target), slice(offset, end)))
+            offset = end
+        super().__init__(base.device, directory)
 
     def read(self, env):
         return self._state.read(env)
@@ -95,17 +58,9 @@ class Realtime:
             fields[f"{name}.omega"] = data[j + 10:j + 13].copy()
         return fields
 
-    def counts(self) -> Counts:
-        values = (ctypes.c_uint64 * 4)()
-        self._api.ehsStats(values)
-        return Counts(*values)
-
-    def close(self):
-        self._api.ehsEnable(None)
-
     def _write(self, action):
-        for i, (view, target, buffer) in enumerate(self._targets):
-            target.copy_(action[:, 9 * i:9 * (i + 1)])
+        for view, target, buffer, joints in self._targets:
+            target.copy_(action[:, joints])
             view.set_dof_position_targets(buffer, self._ids)
 
     def control_step(self, action):
@@ -195,8 +150,8 @@ class StateReader:
             for jaw in ("fixed", "moving"):
                 view = env.scene[f"{arm}_contact_{jaw}"].contact_view
                 # The Lab sensor reports total contact force, including tangential forces.
-                self.sources.extend((partial(view.get_normal_contact_force_matrix, dt=1 / 240),
-                                     partial(view.get_friction_contact_force_matrix, dt=1 / 240)))
+                self.sources.extend((partial(view.get_normal_contact_force_matrix, dt=env.env.unwrapped.physics_dt),
+                                     partial(view.get_friction_contact_force_matrix, dt=env.env.unwrapped.physics_dt)))
         self.buffers = [(None, None)] * len(self.sources)
 
     def read(self, env):

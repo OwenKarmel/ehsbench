@@ -1,0 +1,121 @@
+"""Process-local acceleration for the pinned Isaac Sim GPU PhysX runtime."""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import os
+from pathlib import Path
+from typing import NamedTuple
+
+# The launch arguments and device structures are private to this exact plugin.
+PHYSX_GPU_SHA256 = "df06853fa8ddeaca0070f9a350439818ed5a949ad1c446eb4cddc1dd09739867"
+
+
+class Counts(NamedTuple):
+    mesh: int
+    fused: int
+    stock: int
+    last_fallback: int
+    midphase: int
+    graph_steps: int
+    graph_iterations: int
+    multi_partition_iterations: int
+
+
+def _check_plugin() -> None:
+    paths = set()
+    for mapping in Path("/proc/self/maps").read_text().splitlines():
+        parts = mapping.split(maxsplit=5)
+        if len(parts) == 6 and "libPhysXGpu_64.so" in parts[5]:
+            paths.add(Path(parts[5]))
+    if len(paths) != 1:
+        raise RuntimeError(f"Expected one loaded Isaac Sim GPU PhysX plugin, found {paths}")
+    plugin = paths.pop()
+    with plugin.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    if digest != PHYSX_GPU_SHA256:
+        raise RuntimeError(f"Unsupported GPU PhysX plugin {plugin} ({digest})")
+
+
+
+class Accelerator:
+    """Enable kernel-level optimizations without touching actions, observations or timing."""
+
+    def __init__(self, device, directory):
+        import torch
+
+        if not str(device).startswith("cuda") or torch.cuda.get_device_capability(device) != (12, 0):
+            raise RuntimeError("The compiled accelerator requires an sm_120 CUDA device")
+        _check_plugin()
+        self._api = ctypes.CDLL(None)
+        self._api.ehsEnable.argtypes = [ctypes.c_char_p]
+        self._api.ehsEnable.restype = None
+        self._api.ehsStats.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
+        self._api.ehsStats.restype = None
+        self._api.ehsGraphStats.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
+        self._api.ehsGraphStats.restype = None
+        self._api.ehsEnable(os.fsencode(directory))
+
+    def counts(self) -> Counts:
+        values = (ctypes.c_uint64 * 4)()
+        self._api.ehsStats(values)
+        self._api.ehsMidphaseCount.restype = ctypes.c_uint64
+        graphs = (ctypes.c_uint64 * 3)()
+        self._api.ehsGraphStats(graphs)
+        return Counts(*values, self._api.ehsMidphaseCount(), *graphs)
+
+    def close(self):
+        self._api.ehsEnable(None)
+
+
+def launch():
+    """Run a regular Isaac Lab script or module in the current interpreter."""
+    import runpy
+    import sys
+    from isaaclab.app import AppLauncher
+
+    original = AppLauncher.__init__
+
+    def initialize(self, *args, **kwargs):
+        # Set the dispatcher before Kit starts. Preserve explicit overrides.
+        opts = kwargs.get("kit_args") or ""
+        if "/persistent/physics/numThreads" not in opts:
+            kwargs["kit_args"] = (opts + " --/persistent/physics/numThreads=0").strip()
+        original(self, *args, **kwargs)
+        from isaaclab.sim import SimulationContext
+
+        step = SimulationContext.step
+        close = self.app.close
+        engine = None
+
+        def advance(sim, *args, **kwargs):
+            nonlocal engine
+            if engine is None:
+                engine = Accelerator(sim.device, os.environ["EHSBENCH_REALTIME"])
+            return step(sim, *args, **kwargs)
+
+        def shutdown(*args, **kwargs):
+            if engine is not None:
+                print(f"PhysX accelerator {engine.counts()}", flush=True)
+                engine.close()
+            SimulationContext.step = step
+            return close(*args, **kwargs)
+
+        SimulationContext.step = advance
+        self.app.close = shutdown
+
+    AppLauncher.__init__ = initialize
+    sys.argv.pop(0)
+    if not sys.argv:
+        raise SystemExit("Specify an Isaac Lab script or -m module")
+    if sys.argv[0] == "-m":
+        sys.argv.pop(0)
+        runpy.run_module(sys.argv[0], run_name="__main__", alter_sys=True)
+    else:
+        sys.path.insert(0, str(Path(sys.argv[0]).resolve().parent))
+        runpy.run_path(sys.argv[0], run_name="__main__")
+
+
+if __name__ == "__main__":
+    launch()
