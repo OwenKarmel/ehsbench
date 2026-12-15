@@ -13,6 +13,7 @@ Needs a running Isaac Sim (pxr, Isaac Lab); the USD walk is plain pxr and is uni
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 
 import numpy as np
 
@@ -198,7 +199,38 @@ def visible(prim) -> bool:
 # --- the stage -----------------------------------------------------------------------------------------------------
 
 
-def collect(stage, bodies: dict[str, str], root: str = ROOT, cell: float = CLUSTER):
+def _diffuse_texture(prim, count):
+    """Find a local UsdPreviewSurface texture with per-vertex UVs, as used for the tape labels."""
+    from pxr import UsdGeom, UsdShade
+
+    if not prim.HasAttribute("primvars:st"):
+        return None
+    uv = UsdGeom.PrimvarsAPI(prim).GetPrimvar("st")
+    if not uv or uv.GetInterpolation() != UsdGeom.Tokens.vertex:
+        return None
+    material, _ = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()
+    if not material:
+        return None
+    surface = material.ComputeSurfaceSource()[0]
+    if not surface or surface.GetIdAttr().Get() != "UsdPreviewSurface":
+        return None
+    color = surface.GetInput("diffuseColor")
+    connection = color.GetConnectedSource() if color else None
+    if not connection or connection[1] != "rgb":
+        return None
+    texture = UsdShade.Shader(connection[0].GetPrim())
+    if not texture or texture.GetIdAttr().Get() != "UsdUVTexture":
+        return None
+    asset = texture.GetInput("file").Get()
+    if not asset or not asset.resolvedPath or not Path(asset.resolvedPath).is_file():
+        return None
+    coords = np.asarray(uv.ComputeFlattened(), dtype=np.float32)
+    if coords.shape == (count, 2):
+        return asset.resolvedPath, coords
+    return None
+
+
+def collect(stage, bodies: dict[str, str], root: str = ROOT, cell: float = CLUSTER, *, textures=None):
     """Walk the stage: (meshes, geoms) for vr_leader_bench.vr.stage.pack. ``bodies``: prim path -> body name; a
     shape is placed on its nearest ancestor body, else on the world. Identical meshes are sent once."""
     from pxr import Usd, UsdGeom
@@ -226,7 +258,13 @@ def collect(stage, bodies: dict[str, str], root: str = ROOT, cell: float = CLUST
         vertices = vertices * scale
         if np.prod(np.sign(scale)) < 0:
             faces = faces[:, ::-1]
-        vertices, faces = cluster(vertices, faces, cell)
+        texture = _diffuse_texture(prim, len(vertices)) if textures is not None else None
+        if texture is None:
+            vertices, faces = cluster(vertices, faces, cell)
+        else:
+            # Merging vertices would destroy UV seams. Local paths and UVs
+            # stay in the camera process, outside the spectator wire format.
+            textures[len(geoms)] = texture
         if not len(faces):
             continue
         vertices = vertices.astype(np.float32)
@@ -283,7 +321,10 @@ class StageExport:
             if path is not None:
                 bodies[path] = key
                 self.objects.append((obj, key))
-        self.meshes, self.geoms = collect(stage, bodies)
+        textures = {}
+        self.meshes, self.geoms = collect(stage, bodies, textures=textures)
+        self.camera_geoms = [dict(geom, texture=textures[i]) if i in textures else geom
+                             for i, geom in enumerate(self.geoms)]
         self.bodies = list(bodies.values())
         self.label = label or f"{env.spec.id} (Isaac Sim)"
         self.camera = camera

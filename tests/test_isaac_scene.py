@@ -139,3 +139,34 @@ def test_the_bench_draws_the_exported_stage_where_usd_has_it():
     for point in expected:
         assert np.min(np.linalg.norm(got - point, axis=1)) < 1e-5
     assert math.isclose(float(np.linalg.norm(got.mean(axis=0) - expected.mean(axis=0))), 0.0, abs_tol=1e-5)
+
+
+def test_uv_texture_keeps_seams_and_local_paths_off_the_wire(tmp_path):
+    from PIL import Image
+
+    from ehsbench.arena.assets import _material
+    from ehsbench.vr_render import _geometry
+
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.Xform.Define(stage, "/World")
+    mesh = UsdGeom.Mesh.Define(stage, "/World/tape")
+    mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 0, 0), (0, 1, 0)])
+    mesh.CreateFaceVertexCountsAttr([3, 3])
+    mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 3, 2, 4])
+    uv = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar("st", pxr.Sdf.ValueTypeNames.TexCoord2fArray, "vertex")
+    coords = [(0, 0), (1, 0), (1, 1), (0.5, 0), (0, 1)]
+    uv.Set(coords)
+    path = tmp_path / "label.png"
+    Image.new("RGB", (2, 2), "white").save(path)
+    material = _material(stage, "/World/material", (1, 1, 1), texture=path)
+    UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
+
+    textures = {}
+    meshes, geoms = isaac_scene.collect(stage, {}, textures=textures)
+    assert len(geoms) == 1 and "texture" not in geoms[0]
+    v, f, counts, paths = _geometry(meshes, [dict(geoms[0], texture=textures[0])], [])
+    assert paths == [str(path)]
+    assert counts == [6, 0]
+    np.testing.assert_array_equal(v[:, 11:13], coords)
+    np.testing.assert_array_equal(v[:, 13], np.zeros(5))
+    np.testing.assert_array_equal(f, [0, 1, 2, 3, 2, 4])

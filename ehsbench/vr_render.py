@@ -57,7 +57,7 @@ def camera_poses(poses, wrist, origin, names):
 
 def _geometry(meshes, geoms, bodies):
     """Pack opaque then translucent triangles into two indexed draws."""
-    vertices, indices = [], []
+    vertices, indices, textures = [], [], []
     offset = 0
     counts = []
     for opaque in (True, False):
@@ -76,9 +76,16 @@ def _geometry(meshes, geoms, bodies):
             normal = np.stack([np.bincount(faces.ravel(), np.repeat(x, 3), minlength=len(v))
                                for x in face.T], axis=1)
             normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-16)
-            item = np.empty((len(v), 11), np.float32)
+            item = np.empty((len(v), 14), np.float32)
             item[:, :3], item[:, 3:6], item[:, 6:10] = p, normal, rgba
             item[:, 10] = 0 if geom["body"] is None else bodies.index(geom["body"]) + 1
+            item[:, 11:] = -1
+            if "texture" in geom:
+                path, uv = geom["texture"]
+                if path not in textures:
+                    textures.append(path)
+                item[:, 11:13] = uv
+                item[:, 13] = textures.index(path)
             vertices.append(item)
             indices.append(np.asarray(faces + offset, np.uint32).ravel())
             offset += len(v)
@@ -86,7 +93,7 @@ def _geometry(meshes, geoms, bodies):
         counts.append(count)
     if not offset:
         raise ValueError("No visible stage geometry for the VR cameras")
-    return np.concatenate(vertices), np.concatenate(indices), counts
+    return np.concatenate(vertices), np.concatenate(indices), counts, textures
 
 
 _VERTEX = """#version 430
@@ -94,6 +101,8 @@ layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec4 rgba;
 layout(location=3) in float body;
+layout(location=4) in vec3 uvLayer;
+out vec3 st;
 uniform mat4 poses[64];
 uniform mat4 vp;
 out vec3 world;
@@ -106,12 +115,15 @@ void main() {
     world = point.xyz;
     n = mat3(model) * normal;
     base = rgba;
+    st = uvLayer;
 }
 """
 _FRAGMENT = """#version 430
 in vec3 world;
 in vec3 n;
 in vec4 base;
+in vec3 st;
+layout(binding=1) uniform sampler2DArray diffuse;
 uniform vec3 eye;
 uniform vec3 light;
 uniform mat4 fromLight;
@@ -149,11 +161,17 @@ void main() {
     float highlight = pow(max(dot(normal, normalize(view + lightDir)), 0), 52.0) * sun;
     float edge = pow(max(dot(normal, normalize(view + windowDir)), 0), 24.0);
     bool clear = base.a < 0.999;
-    vec3 rgb = pow(base.rgb, vec3(2.2)) * illum;
+    vec3 albedo = pow(base.rgb, vec3(2.2));
+    if (st.z >= 0.0) {
+        // The reverse side of the tape has its own unprinted backing.
+        if (!gl_FrontFacing) discard;
+        albedo = texture(diffuse, st).rgb;
+    }
+    vec3 rgb = albedo * illum;
     rgb += (clear ? 0.75 : 0.12) * vec3(highlight + 0.42 * edge + 0.4 * rim);
     float alpha = clear ? min(1.0, base.a + rim * 0.5 + highlight * 0.45) : 1.0;
     // Preserve detail on the white tabletop and the dark gripper pads.
-    rgb = (rgb + 0.002 * sky) * (1.0 + 0.10 * rgb) / (1.0 + 0.42 * rgb);
+    rgb = (rgb * 0.74 + 0.003 * sky) / (1.0 + 0.57 * rgb);
     color = vec4(pow(max(rgb, vec3(0)), vec3(1.0 / 2.2)), alpha);
 }
 """
@@ -195,18 +213,46 @@ class StageRenderer:
         self.uniform = {(program, name): gl.glGetUniformLocation(program, name)
                         for program in (self.lit, self.depth)
                         for name in ("vp", "poses", "eye", "light", "fromLight", "shadow")}
-        v, i, self.counts = _geometry(meshes, geoms, self.bodies)
+        v, i, self.counts, textures = _geometry(meshes, geoms, self.bodies)
+        self._upload_textures(textures)
         gl.glBindVertexArray(gl.glGenVertexArrays(1))
         for target, data in ((gl.GL_ARRAY_BUFFER, v), (gl.GL_ELEMENT_ARRAY_BUFFER, i)):
             gl.glBindBuffer(target, gl.glGenBuffers(1))
             gl.glBufferData(target, data.nbytes, data, gl.GL_STATIC_DRAW)
-        for index, (size, start) in enumerate(((3, 0), (3, 3), (4, 6), (1, 10))):
+        for index, (size, start) in enumerate(((3, 0), (3, 3), (4, 6), (1, 10), (3, 11))):
             gl.glEnableVertexAttribArray(index)
             gl.glVertexAttribPointer(index, size, gl.GL_FLOAT, gl.GL_FALSE, v.strides[0], ctypes.c_void_p(start * 4))
         self._buffers(samples)
         gl.glEnable(gl.GL_DEPTH_TEST)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
         gl.glClearColor(0.7, 0.76, 0.82, 1.0)
+
+    def _upload_textures(self, paths):
+        from PIL import Image
+
+        gl = self.gl
+        target = gl.GL_TEXTURE_2D_ARRAY
+        gl.glActiveTexture(gl.GL_TEXTURE1)
+        gl.glBindTexture(target, gl.glGenTextures(1))
+        images = []
+        for path in paths:
+            with Image.open(path) as image:
+                image = image.convert("RGBA")
+                image.thumbnail((2048, 2048))
+                images.append(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM))
+        # Supply a complete sampler even on untextured stages.
+        if not images:
+            images.append(Image.new("RGBA", (1, 1), "white"))
+        width = max(image.width for image in images)
+        height = max(image.height for image in images)
+        layers = np.stack([np.asarray(im.resize((width, height))) for im in images])
+        gl.glTexImage3D(target, 0, gl.GL_SRGB8_ALPHA8, width, height, len(images), 0,
+                        gl.GL_RGBA, gl.GL_UNSIGNED_BYTE, layers)
+        gl.glGenerateMipmap(target)
+        gl.glTexParameteri(target, gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR_MIPMAP_LINEAR)
+        gl.glTexParameteri(target, gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE)
+        gl.glTexParameteri(target, gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE)
+        gl.glActiveTexture(gl.GL_TEXTURE0)
 
     def _buffers(self, samples):
         gl = self.gl

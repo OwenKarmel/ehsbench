@@ -112,7 +112,7 @@ class StageCameras(LatestFrames):
             command = [sys.executable, "-m", "ehsbench.vr_cameras", str(child.fileno())]
             self._process = subprocess.Popen(command, env=env, pass_fds=(child.fileno(),))
         try:
-            args = (stage.meshes, stage.geoms, stage.bodies, stage.env.drives["cameras"]["wrist"],
+            args = (stage.meshes, stage.camera_geoms, stage.bodies, stage.env.drives["cameras"]["wrist"],
                     stage.env.origin, tuple(cameras), quality)
             self._conn.send((args, stage.poses()))
             self.device = self._receive()
