@@ -99,7 +99,7 @@ tools/realtime/vr-docker.sh --benchmark --task lift_tube --require-realtime
 
 This splits the stage views from physics. The physics of one environment stays on one card. Test the stock comparison on the target before relying on a new build.
 
-To try the separate Kit renderer, check Kit’s GPU list against the PCI addresses first. Supply a numeric Kit index with `--renderer isaac-worker --render-device 1` if Kit and CUDA both assign the second card index 1. The worker requests that Kit device and restricts CUDA to the same card. Try `--rtx-tiled` to share a render product across all four cameras. Follow the [camera placement checks](VR_VIDEO.md#operate-the-robot) and confirm both processes with `nvidia-smi`. The two-card path still needs hardware validation.
+To try the separate Kit renderer, check Kit’s GPU list against the PCI addresses first. If Kit assigns the second card index 1, use `--renderer isaac-worker --render-device 1 --rtx-cuda-pci 0000:82:00.0`. The worker requests that Kit device and checks the CUDA readback card by UUID. Try `--rtx-tiled` to share a render product across all four cameras. Follow the [camera placement checks](VR_VIDEO.md#operate-the-robot) and confirm both processes with `nvidia-smi`. The two-card path still needs hardware validation.
 
 ## Check physics against stock Isaac Sim
 

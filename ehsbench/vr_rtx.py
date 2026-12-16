@@ -152,11 +152,18 @@ class View:
         self.products.clear()
 
 
+def readback_device(device, expected):
+    pci = getattr(device, "pci_bus_id", None) or "unverified"
+    if expected and (getattr(device, "uuid", None) or "").lower() != expected.lower():
+        raise RuntimeError(f"RTX CUDA readback at {pci} does not match --rtx-cuda-pci")
+    return pci
+
+
 def serve(conn):
     app = view = None
     status = 0
     try:
-        gpu, *inputs = conn.recv()
+        gpu, expected, *inputs = conn.recv()
         app = launch(gpu)
         view = View(app, *inputs)
         layout = "tiled" if view.tiled else "separate"
@@ -164,7 +171,7 @@ def serve(conn):
         # ordinal. Report the actual readback card as a second check.
         _, annotation = next(iter(view.products.values()))
         device = getattr(annotation.get_data(), "device", None)
-        pci = getattr(device, "pci_bus_id", None) or "unverified"
+        pci = readback_device(device, expected)
         conn.send((True, f"Isaac RTX ({layout}, requested Kit GPU {gpu}, CUDA readback {pci})"))
         while True:
             conn.send((True, view.capture(conn.recv())))

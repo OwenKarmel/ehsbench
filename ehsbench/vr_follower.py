@@ -97,7 +97,7 @@ def make_backend_class():
 
         def __init__(self, task: str, arm: str, *, liquid=None, headless=True, cameras=rig.CAMERAS, camera_hz=DEFAULT_CAMERA_HZ,
                      jpeg_quality=80, jpeg_mbps=0., policy: str = DEFAULT_POLICY, renderer="stage",
-                     render_device=None, rtx_tiled=False):
+                     render_device=None, rtx_tiled=False, rtx_cuda_pci=None):
             from .arena.env import arm_slice
 
             self.arm = arm
@@ -108,6 +108,7 @@ def make_backend_class():
             self.cameras = tuple(cameras) if camera_hz > 0 else ()
             self.renderer, self.render_device = renderer, render_device
             self.rtx_tiled = rtx_tiled
+            self.rtx_cuda_pci = rtx_cuda_pci
             self._worker = self._poses = self._frame_sink = None
             self._frame_sequence = 0
             self.camera_period = 1.0 / camera_hz if camera_hz > 0 else float("inf")
@@ -254,7 +255,7 @@ def make_backend_class():
                     if self.renderer == "stage":
                         self._worker = StageCameras(*args)
                     else:
-                        self._worker = RtxCameras(*args, tiled=self.rtx_tiled)
+                        self._worker = RtxCameras(*args, tiled=self.rtx_tiled, cuda_pci=self.rtx_cuda_pci)
                     print(f"[ehsbench] VR cameras on {self._worker.device}", flush=True)
                 else:
                     # Compile RTX shaders during setup, just as the stage
@@ -388,6 +389,8 @@ def add_camera_args(parser):
     parser.add_argument("--render-device", help="EGL index, UUID or PCI address for stage. Kit GPU index for isaac-worker.")
     parser.add_argument("--rtx-tiled", action="store_true",
                         help="Use a single render product for the cameras in the independent RTX worker.")
+    parser.add_argument("--rtx-cuda-pci", help="Select and verify the independent RTX worker's CUDA readback "
+                        "by full PCI address. Set its Kit graphics index separately with --render-device.")
     parser.add_argument("--camera-hz", type=float, default=DEFAULT_CAMERA_HZ,
                         help="Capture rate (default 30, at most once per control tick, zero disables video).")
     parser.add_argument("--jpeg-quality", type=int, default=80, help="JPEG quality, 1 to 100 (default 80).")
@@ -401,6 +404,8 @@ def add_camera_args(parser):
 def check_camera_args(parser, args):
     if args.rtx_tiled and args.renderer != "isaac-worker":
         parser.error("--rtx-tiled requires --renderer isaac-worker")
+    if args.rtx_cuda_pci is not None and (args.renderer != "isaac-worker" or not (args.render_device or "").isdecimal()):
+        parser.error("--rtx-cuda-pci requires --renderer isaac-worker and a numeric --render-device")
     if len(set(args.cameras)) != len(args.cameras):
         parser.error("Select each camera at most once")
     if not np.isfinite(args.camera_hz) or args.camera_hz < 0:
@@ -431,7 +436,8 @@ def main(argv=None) -> int:
     backend = make_backend_class()(args.task, args.arm, liquid=args.liquid, headless=not args.window,
                                    cameras=args.cameras, camera_hz=args.camera_hz, policy=args.policy,
                                    jpeg_quality=args.jpeg_quality, jpeg_mbps=args.jpeg_mbps,
-                                   renderer=args.renderer, render_device=args.render_device, rtx_tiled=args.rtx_tiled)
+                                   renderer=args.renderer, render_device=args.render_device, rtx_tiled=args.rtx_tiled,
+                                   rtx_cuda_pci=args.rtx_cuda_pci)
     return run_follower(backend, args, f"EHSBench {args.task}, {'both arms' if args.arm == 'both' else args.arm + ' arm'}")
 
 

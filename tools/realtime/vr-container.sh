@@ -46,7 +46,7 @@ if [[ ${1:-} == --check ]]; then
     fi
 fi
 usage() {
-    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift|visual|latency] [--browser] [--p95-video-ms MS] [--cycles N] [--save-frames NAME]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--rtx-tiled] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N] [--jpeg-mbps M]" >&2
+    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift|visual|latency] [--browser] [--p95-video-ms MS] [--cycles N] [--save-frames NAME]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--rtx-tiled] [--rtx-cuda-pci ADDRESS] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N] [--jpeg-mbps M]" >&2
     exit 2
 }
 # Split leader and sensor options. All other live options go to the follower.
@@ -71,7 +71,7 @@ while (($#)); do
             [[ -n $test_mode && ${2:-} =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || usage
             frames=$2
             shift 2 ;;
-        --camera-hz|--stream-fps|--jpeg-quality|--jpeg-mbps|--renderer|--render-device|--task)
+        --camera-hz|--stream-fps|--jpeg-quality|--jpeg-mbps|--renderer|--render-device|--rtx-cuda-pci|--task)
             [[ $# -ge 2 ]] || usage
             case "$1" in
                 --camera-hz) camera_hz=$2 ;;

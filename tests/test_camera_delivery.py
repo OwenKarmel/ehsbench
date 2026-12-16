@@ -112,7 +112,10 @@ def test_camera_options_match_control_rate_and_preserve_explicit_overrides():
     check_camera_args(parser, parser.parse_args(["--camera-hz", "0"]))
     assert not args.rtx_tiled
     check_camera_args(parser, parser.parse_args(["--renderer", "isaac-worker", "--rtx-tiled"]))
-    for invalid in (["--rtx-tiled"], ["--renderer", "isaac", "--rtx-tiled"], ["--cameras", "top", "top"]):
+    gpu = ["--rtx-cuda-pci", "0000:82:00.0"]
+    check_camera_args(parser, parser.parse_args(["--renderer", "isaac-worker", "--render-device", "1", *gpu]))
+    for invalid in (["--rtx-tiled"], ["--renderer", "isaac", "--rtx-tiled"], ["--cameras", "top", "top"],
+                    gpu, ["--renderer", "isaac-worker", *gpu], ["--renderer", "isaac", "--render-device", "0", *gpu]):
         with pytest.raises(SystemExit):
             check_camera_args(parser, parser.parse_args(invalid))
     for option, invalid in (("--camera-hz", ("-1", "nan", "inf")), ("--jpeg-quality", ("0", "101")),

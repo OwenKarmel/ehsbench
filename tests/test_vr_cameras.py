@@ -269,14 +269,21 @@ with Connection(int(sys.argv.pop())) as conn:
     assert worker._process.returncode == 0 and not worker._thread.is_alive()
 
 
-def test_rtx_stage_and_device_selection(monkeypatch):
+@pytest.mark.parametrize("pci", [None, "0000:82:00.0"])
+def test_rtx_stage_and_device_selection(monkeypatch, pci):
+    import os
     from pathlib import Path
 
+    from ehsbench import egl_devices
     from ehsbench.vr_cameras import RtxCameras, _CameraProcess
 
+    addresses = {"gpu-abcd": "0000:82:00.0", "gpu-ef45": "0000:41:00.0"}
+    monkeypatch.setattr(egl_devices, "_pci_addresses", lambda: addresses)
+
     def launch(self, command, env, inputs, timeout):
-        device, scene, paths, wrist, origin, cameras, quality, poses, tiled = inputs
-        assert device == 1 and env["CUDA_VISIBLE_DEVICES"] == "1"
+        device, expected, scene, paths, wrist, origin, cameras, quality, poses, tiled = inputs
+        assert expected == ("GPU-abcd" if pci else None)
+        assert device == 1 and env["CUDA_VISIBLE_DEVICES"] == (expected or "1")
         assert command[-1] == "ehsbench.vr_rtx"
         assert env["LD_PRELOAD"].endswith("/kit/libcarb.so")
         assert Path(scene).read_text() == "stage"
@@ -293,8 +300,22 @@ def test_rtx_stage_and_device_selection(monkeypatch):
     stage = SimpleNamespace(body_paths={"link": "/arm/link"}, env=env, poses=lambda: {"link": (1, 2, 3)})
     with pytest.raises(ValueError, match="numeric"):
         RtxCameras(stage, ("top",), 85, "0000:82:00.0")
-    worker = RtxCameras(stage, ("side", "top"), 85, "1", tiled=True)
+    with pytest.raises(ValueError, match="Available PCI addresses"):
+        RtxCameras(stage, ("top",), 85, "1", cuda_pci="0000:24:00.0")
+    worker = RtxCameras(stage, ("side", "top"), 85, "1", tiled=True, cuda_pci=pci)
+    assert os.environ["CUDA_VISIBLE_DEVICES"] == "0"
     assert not worker.scene.exists()
+
+
+def test_requested_rtx_readback_rejects_a_different_or_unidentified_gpu():
+    from ehsbench.vr_rtx import readback_device
+
+    device = SimpleNamespace(uuid="GPU-ABCD", pci_bus_id="00000000:82:00")
+    assert readback_device(device, "GPU-abcd") == "00000000:82:00"
+    assert readback_device(None, None) == "unverified"
+    for other in (None, SimpleNamespace(uuid="GPU-ef45", pci_bus_id="00000000:41:00")):
+        with pytest.raises(RuntimeError, match="RTX CUDA readback"):
+            readback_device(other, "GPU-abcd")
 
 
 @pytest.mark.parametrize("count,rows,columns", [(1, 1, 1), (2, 1, 2), (3, 2, 2), (4, 2, 2)])

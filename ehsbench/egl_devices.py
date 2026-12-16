@@ -18,6 +18,15 @@ def _pci_addresses(root=Path("/proc/driver/nvidia/gpus")):
     return result
 
 
+def cuda_uuid_at(pci):
+    """Resolve the CUDA mask for the RTX worker before importing Kit."""
+    addresses = _pci_addresses()
+    names = [name for name, address in addresses.items() if address == pci.lower()]
+    if len(names) != 1:
+        raise ValueError(f"Expected one NVIDIA GPU at {pci}. Available PCI addresses: {sorted(addresses.values())}")
+    return "GPU-" + names[0].removeprefix("gpu-")
+
+
 def devices():
     """Return (EGL index, GPU UUID, PCI address) for NVIDIA devices advertising persistent IDs."""
     from mujoco.egl import egl_ext as egl

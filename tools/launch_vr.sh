@@ -29,6 +29,7 @@ if [[ ${REALTIME:-0} == 1 ]]; then
 fi
 render_args=(--renderer "${RENDERER:-$renderer}")
 if [[ -n ${RENDER_DEVICE:-} ]]; then render_args+=(--render-device "$RENDER_DEVICE"); fi
+if [[ -n ${RTX_CUDA_PCI:-} ]]; then render_args+=(--rtx-cuda-pci "$RTX_CUDA_PCI"); fi
 if [[ ${RTX_TILED:-0} == 1 ]]; then render_args+=(--rtx-tiled); fi
 args=(); for c in "${cams[@]}"; do args+=(--camera "/follower/$c/image_raw/compressed"); done
 

@@ -290,16 +290,21 @@ class StageCameras(_CameraProcess):
 class RtxCameras(_CameraProcess):
     """Send complete pose snapshots to an independent, stopped Kit stage."""
 
-    def __init__(self, stage, cameras, quality, device=None, *, tiled=False):
+    def __init__(self, stage, cameras, quality, device=None, *, tiled=False, cuda_pci=None):
         from tempfile import TemporaryDirectory
+
+        from .egl_devices import cuda_uuid_at
 
         gpu = str(device) if device is not None else os.getenv("CUDA_VISIBLE_DEVICES", "0")
         if not gpu.isdecimal():
             raise ValueError("Specify the numeric Kit GPU index with --render-device for isaac-worker")
+        # Vulkan and CUDA can enumerate identical cards in different orders.
+        # This visibility mask applies only to the new process.
+        readback = cuda_uuid_at(cuda_pci) if cuda_pci is not None else None
         env = _environment()
         isaac = Path(env.get("ISAAC_PATH", "/isaac-sim"))
         env.update(ISAAC_PATH=str(isaac), CARB_APP_PATH=str(isaac / "kit"), EXP_PATH=str(isaac / "apps"),
-                   LD_PRELOAD=str(isaac / "kit/libcarb.so"), CUDA_VISIBLE_DEVICES=gpu)
+                   LD_PRELOAD=str(isaac / "kit/libcarb.so"), CUDA_VISIBLE_DEVICES=readback or gpu)
         # Use exec so the worker has one PID and a closed pipe removes the
         # last reference to it. The pinned image supplies this environment.
         command = ["bash", "-c", 'source "$ISAAC_PATH/setup_python_env.sh" && exec "$@"',
@@ -308,7 +313,7 @@ class RtxCameras(_CameraProcess):
             file = str(Path(directory) / "scene.usdc")
             if not stage.env.env.unwrapped.sim.stage.Flatten().Export(file):
                 raise RuntimeError("Could not export the camera stage")
-            inputs = (int(gpu), file, stage.body_paths, stage.env.drives["cameras"]["wrist"],
+            inputs = (int(gpu), readback, file, stage.body_paths, stage.env.drives["cameras"]["wrist"],
                       stage.env.origin, tuple(cameras), quality, stage.poses(), tiled)
             super().__init__(command, env, inputs, timeout=300)
 

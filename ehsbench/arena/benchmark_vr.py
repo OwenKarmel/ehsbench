@@ -231,7 +231,8 @@ def main():
     backend = make_backend_class()(args.task, "both", policy=args.policy, cameras=args.cameras,
                                    camera_hz=args.camera_hz, jpeg_quality=args.jpeg_quality, jpeg_mbps=args.jpeg_mbps,
                                    renderer=args.renderer,
-                                   render_device=args.render_device, rtx_tiled=args.rtx_tiled)
+                                   render_device=args.render_device, rtx_tiled=args.rtx_tiled,
+                                   rtx_cuda_pci=args.rtx_cuda_pci)
     status = 1
     try:
         report = measure(backend, args)

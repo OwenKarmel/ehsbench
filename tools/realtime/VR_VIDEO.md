@@ -66,6 +66,7 @@ The counters cover the reported interval. Percentiles use a rolling history. See
 | `--renderer stage` | stage | Independent EGL renderer with USD geometry, calibrated poses, textures, lighting and shadows |
 | `--render-device` | EGL default | EGL device number, UUID or full PCI address. An independent Kit worker needs a numeric Kit device |
 | `--rtx-tiled` | off | One render product for all full-resolution views. Requires `--renderer isaac-worker` |
+| `--rtx-cuda-pci` | match the numeric Kit index | Select the independent RTX worker's CUDA device by PCI address and check the image buffer's GPU UUID |
 | `&sync=0` in the URL | camera view aligns | Draw independently. The normal layout can defer a partial set one refresh per new matching view, at most twice |
 
 For a constrained link, try `--jpeg-mbps 10.5` on a 16 Mbit/s downlink. Set this below the measured link
@@ -104,15 +105,18 @@ camera worker's startup message and the `viewer` field. The latter uses the devi
 current display. A mismatched index raises an error. If this driver cannot identify the active display,
 the log marks it unverified. Confirm placement with `nvidia-smi` while both processes are running.
 
-To evaluate RTX on the second card, first check that Kit and CUDA each enumerate that card as 1.
-Keep `CUDA_VISIBLE_DEVICES=0` in the launching shell. The worker sets its own CUDA visibility.
-The Kit GPU table shows the graphics card. The worker separately reports its CUDA readback PCI
-address, expected to be `00000000:82:00`. A numeric Kit request alone cannot verify graphics placement.
+To evaluate RTX on the second card, find the Kit graphics index with bus ID `82` in the Kit GPU table.
+The examples assume index 1. Keep `CUDA_VISIBLE_DEVICES=0` in the launching shell. The worker can
+select its own CUDA device by PCI address even if Kit and CUDA enumerate the cards differently.
+With `--rtx-cuda-pci` it resolves the address to a UUID and requires the annotated image buffer
+to be on that card. Expect `CUDA readback 00000000:82:00` in the worker log. Also verify the
+graphics card in the Kit table. The two checks cover different stages of rendering.
 
 ```bash
 tools/realtime/vr-docker.sh --benchmark --task lift_tube --renderer isaac-worker --render-device 1 \
-    --rtx-tiled --check-frames --profile-cameras 120 --require-realtime
-tools/realtime/vr-docker.sh --check lift --browser --renderer isaac-worker --render-device 1 --rtx-tiled
+    --rtx-cuda-pci 0000:82:00.0 --rtx-tiled --check-frames --profile-cameras 120 --require-realtime
+tools/realtime/vr-docker.sh --check lift --browser --renderer isaac-worker --render-device 1 \
+    --rtx-cuda-pci 0000:82:00.0 --rtx-tiled
 ```
 
 Compare the same task with and without `--rtx-tiled`. The worker updates transforms on a flattened stage
