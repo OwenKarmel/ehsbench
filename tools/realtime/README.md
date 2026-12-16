@@ -162,6 +162,8 @@ Construct `EHSBenchEnv("lift_tube", cameras=False)`, call `reset`, supply 14 abs
 
 The wrapper sets a process-local `LD_PRELOAD`. It leaves Isaac Sim's installation and libraries unchanged. Activation checks the loaded GPU PhysX plugin's SHA-256 digest and GPU architecture (`sm_120` or `sm_89`). Unsupported configurations fail at startup. The CUDA code uses private layouts from this build. A plugin upgrade requires a new compatibility check and trajectory comparison.
 
+For the six-axis arms the wrapper also enables a host helper for forward and inverse kinematics. It calls NumPy's OpenBLAS library with the original matrix order. The helper requires the pinned Python wheels and a centered joint chain. Other configurations use Python. Set `EHSBENCH_NATIVE_IK=0` to compare against the Python implementation in the same runtime.
+
 The accelerator distributes triangle tests across GPU threads and preserves contact ordering. After each transform update, a separate CUDA stream computes mesh contact candidates from a snapshot. The live collision step checks the pair, transforms and geometry before using the candidates. A mismatch invokes the original collision routine.
 
 The adapter checks the constraint layout before combining intermediate TGS position iterations. PhysX retains the first and last position iterations, velocity solve and final writeback. See the solver counters above for the path used on each workload.

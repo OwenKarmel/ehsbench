@@ -116,8 +116,8 @@ class ArmIK:
         self.low, self.high = np.array([link.limits for link in links if link.joint]).T
         self._axes = np.stack([link.axis for link in links if link.joint])
         self._centered = not any(link.joint_pos.any() for link in links if link.joint)
-        self.down = self.fk(READY)[1]
         self._native = None
+        self.down = self.fk(READY)[1]
         if os.getenv("EHSBENCH_REALTIME"):
             from ._native_ik import for_arm
 
@@ -146,6 +146,10 @@ class ArmIK:
 
     def fk(self, qpos):
         """The pinch site's world position and rotation matrix at arm joints ``qpos``."""
+        if self._native is not None:
+            pose = self._native.fk(qpos)
+            if pose is not None:
+                return pose
         _, _, (pos, rot) = self._frames(qpos)
         return pos.copy(), rot.copy()
 
@@ -168,7 +172,7 @@ class ArmIK:
         """Joints reaching (target_pos, target_rot) from ``start``. Returns (q, position error m, angle error rad)."""
         qpos = np.clip(np.asarray(start, float), self.low, self.high)
         target_pos = np.asarray(target_pos, float)
-        solved = self._native(target_pos, target_rot, qpos, iters) if self._native is not None else None
+        solved = self._native.solve(target_pos, target_rot, qpos, iters) if self._native is not None else None
         if solved is None:
             solved = self._iterate(target_pos, target_rot, qpos, iters)
         pos, rot = self.fk(solved)

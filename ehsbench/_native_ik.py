@@ -1,14 +1,21 @@
-"""Optional six-axis DLS loop for the Arena image. No simulator dependencies."""
+"""Optional six-axis forward and inverse kinematics for the Arena image. No simulator dependencies."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import ctypes as ct
 from functools import lru_cache
 import os
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import scipy
+
+
+class _NativeIK(NamedTuple):
+    solve: Callable
+    fk: Callable
 
 
 @lru_cache(maxsize=1)
@@ -27,12 +34,15 @@ def _load(directory):
         table = (ct.c_void_p * len(names))(*(
             ct.cast(getattr(blas, f"scipy_{name}64_"), ct.c_void_p) for name in names
         ))
-        run = ct.CDLL(str(Path(directory) / "libehsik.so")).ehsSolveIK
+        library = ct.CDLL(str(Path(directory) / "libehsik.so"))
+        run, forward = library.ehsSolveIK, library.ehsForward
     except (OSError, AttributeError):
         return None
     run.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_int, ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_void_p, ct.c_int]
     run.restype = ct.c_bool
-    return run, table, blas
+    forward.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_int, ct.c_void_p, ct.c_void_p]
+    forward.restype = ct.c_bool
+    return run, forward, table, blas
 
 
 def for_arm(arm):
@@ -47,7 +57,7 @@ def for_arm(arm):
     bindings = _load(directory)
     if bindings is None:
         return None
-    run, table, _ = bindings
+    run, forward, table, _ = bindings
     rows = [np.r_[link.pos, link.rot.ravel(), link.axis[2] if link.joint else 0.] for link in arm.links]
     rows.append(np.r_[arm.site_pos, arm.site_rot.ravel(), 0.])
     model = np.ascontiguousarray(rows, dtype=np.float64)
@@ -66,4 +76,14 @@ def for_arm(arm):
             return result
         return None
 
-    return solve
+    def fk(qpos):
+        q = np.asarray(qpos, dtype=np.float64)
+        if q.ndim != 1 or q.size < 6:
+            return None
+        q = np.ascontiguousarray(q)
+        pose = np.empty(12, dtype=np.float64)
+        if forward(table, model.ctypes.data, len(model), q.ctypes.data, pose.ctypes.data):
+            return pose[:3], pose[3:].reshape(3, 3)
+        return None
+
+    return _NativeIK(solve, fk)

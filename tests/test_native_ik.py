@@ -1,4 +1,4 @@
-"""Compare the optional host DLS loop with the NumPy path, including failures."""
+"""Compare the optional forward and inverse kinematics with the NumPy path, including failures."""
 
 from pathlib import Path
 import shutil
@@ -54,3 +54,21 @@ def test_ik_matches_numpy_for_reachable_and_unreachable_poses(side, helper, monk
     monkeypatch.setenv("EHSBENCH_NATIVE_IK", "1")
     fast._centered = False
     assert for_arm(fast) is None
+
+
+@pytest.mark.parametrize("side", rig.ARMS)
+def test_native_fk_matches_chain_for_joint_buffers(side, helper, monkeypatch):
+    monkeypatch.setenv("EHSBENCH_REALTIME", str(helper))
+    monkeypatch.setenv("EHSBENCH_NATIVE_IK", "1")
+    fast = rig.arm_ik(side)
+    assert fast._native is not None
+    rng = np.random.default_rng(12345)
+    angles = [np.zeros(6), fast.low, fast.high, [1e-3, -1e-3, 1e-5, -1e-5, 0., -0.]]
+    angles.extend(rng.uniform(-3., 3., (512, 9)))
+    angles.extend(rng.uniform(-3., 3., (256, 18)).astype(np.float32)[:, ::2])
+    for q in angles:
+        expected = fast._frames(q)[2]
+        for actual, reference in zip(fast.fk(q), expected):
+            np.testing.assert_array_equal(actual, reference)
+    with pytest.raises(ValueError, match="joint coordinates"):
+        fast.fk([0.] * 5)
