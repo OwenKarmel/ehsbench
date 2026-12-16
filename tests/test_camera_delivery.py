@@ -57,6 +57,11 @@ def test_camera_options_match_control_rate_and_preserve_explicit_overrides():
     check_camera_args(parser, args)
     assert args.renderer == "isaac" and args.camera_hz == 8 and args.jpeg_quality == 91
     check_camera_args(parser, parser.parse_args(["--camera-hz", "0"]))
+    assert not args.rtx_tiled
+    check_camera_args(parser, parser.parse_args(["--renderer", "isaac-worker", "--rtx-tiled"]))
+    for invalid in (["--rtx-tiled"], ["--renderer", "isaac", "--rtx-tiled"], ["--cameras", "top", "top"]):
+        with pytest.raises(SystemExit):
+            check_camera_args(parser, parser.parse_args(invalid))
     for option, invalid in (("--camera-hz", ("-1", "nan", "inf")), ("--jpeg-quality", ("0", "101"))):
         for value in invalid:
             with pytest.raises(SystemExit):

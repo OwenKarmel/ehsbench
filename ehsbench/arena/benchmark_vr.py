@@ -230,7 +230,7 @@ def main():
         parser.error("Frame checks require cameras")
     backend = make_backend_class()(args.task, "both", policy=args.policy, cameras=args.cameras,
                                    camera_hz=args.camera_hz, jpeg_quality=args.jpeg_quality, renderer=args.renderer,
-                                   render_device=args.render_device)
+                                   render_device=args.render_device, rtx_tiled=args.rtx_tiled)
     status = 1
     try:
         report = measure(backend, args)

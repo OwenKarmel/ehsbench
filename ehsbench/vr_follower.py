@@ -96,7 +96,7 @@ def make_backend_class():
                       for spec in TASKS.values())
 
         def __init__(self, task: str, arm: str, *, liquid=None, headless=True, cameras=rig.CAMERAS, camera_hz=DEFAULT_CAMERA_HZ,
-                     jpeg_quality=80, policy: str = DEFAULT_POLICY, renderer="stage", render_device=None):
+                     jpeg_quality=80, policy: str = DEFAULT_POLICY, renderer="stage", render_device=None, rtx_tiled=False):
             from .arena.env import arm_slice
 
             self.arm = arm
@@ -106,6 +106,7 @@ def make_backend_class():
             self.slice = np.concatenate([np.arange(14)[arm_slice(a)] for a in self.arms])
             self.cameras = tuple(cameras) if camera_hz > 0 else ()
             self.renderer, self.render_device = renderer, render_device
+            self.rtx_tiled = rtx_tiled
             self._worker = self._poses = self._frame_sink = None
             self._frame_sequence = 0
             self.camera_period = 1.0 / camera_hz if camera_hz > 0 else float("inf")
@@ -243,8 +244,11 @@ def make_backend_class():
                 from .vr_cameras import LatestFrames, RtxCameras, StageCameras, encode
 
                 if self.renderer in {"stage", "isaac-worker"}:
-                    worker = StageCameras if self.renderer == "stage" else RtxCameras
-                    self._worker = worker(self._export(), self.cameras, self.jpeg_quality, self.render_device)
+                    args = self._export(), self.cameras, self.jpeg_quality, self.render_device
+                    if self.renderer == "stage":
+                        self._worker = StageCameras(*args)
+                    else:
+                        self._worker = RtxCameras(*args, tiled=self.rtx_tiled)
                     print(f"[ehsbench] VR cameras on {self._worker.device}", flush=True)
                 else:
                     # Compile RTX shaders during setup, just as the stage
@@ -373,6 +377,8 @@ def add_camera_args(parser):
     parser.add_argument("--renderer", choices=("isaac", "stage", "isaac-worker"), default="stage",
                         help="Use Isaac RTX in-process, a separate RTX process, or the OpenGL stage renderer.")
     parser.add_argument("--render-device", help="EGL index, UUID or PCI address for stage. Kit GPU index for isaac-worker.")
+    parser.add_argument("--rtx-tiled", action="store_true",
+                        help="Use a single render product for the cameras in the independent RTX worker.")
     parser.add_argument("--camera-hz", type=float, default=DEFAULT_CAMERA_HZ,
                         help="Capture rate (default 30, at most once per control tick, zero disables video).")
     parser.add_argument("--jpeg-quality", type=int, default=80, help="JPEG quality, 1 to 100 (default 80).")
@@ -381,6 +387,10 @@ def add_camera_args(parser):
 
 
 def check_camera_args(parser, args):
+    if args.rtx_tiled and args.renderer != "isaac-worker":
+        parser.error("--rtx-tiled requires --renderer isaac-worker")
+    if len(set(args.cameras)) != len(args.cameras):
+        parser.error("Select each camera at most once")
     if not np.isfinite(args.camera_hz) or args.camera_hz < 0:
         parser.error("Camera rate must be finite and nonnegative")
     if not 1 <= args.jpeg_quality <= 100:
@@ -407,7 +417,7 @@ def main(argv=None) -> int:
     backend = make_backend_class()(args.task, args.arm, liquid=args.liquid, headless=not args.window,
                                    cameras=args.cameras, camera_hz=args.camera_hz, policy=args.policy,
                                    jpeg_quality=args.jpeg_quality,
-                                   renderer=args.renderer, render_device=args.render_device)
+                                   renderer=args.renderer, render_device=args.render_device, rtx_tiled=args.rtx_tiled)
     return run_follower(backend, args, f"EHSBench {args.task}, {'both arms' if args.arm == 'both' else args.arm + ' arm'}")
 
 

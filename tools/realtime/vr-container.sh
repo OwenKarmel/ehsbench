@@ -45,7 +45,7 @@ if [[ ${1:-} == --check ]]; then
     fi
 fi
 usage() {
-    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift] [--browser] [--save-frames NAME]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N]" >&2
+    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift] [--browser] [--save-frames NAME]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--rtx-tiled] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N]" >&2
     exit 2
 }
 # Split leader and sensor options. All other live options go to the follower.
@@ -56,6 +56,7 @@ task=lift_tube
 while (($#)); do
     case "$1" in
         --browser) [[ -n $test_mode ]] || usage; browser=1; shift ;;
+        --rtx-tiled) options+=("$1"); shift ;;
         --save-frames)
             [[ -n $test_mode && ${2:-} =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || usage
             frames=$2

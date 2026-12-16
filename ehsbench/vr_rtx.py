@@ -11,6 +11,13 @@ import traceback
 
 
 def launch(gpu):
+    # Resolve the VR codec before Kit prepends its own Python packages.
+    # The pinned VR wheel includes libjpeg-turbo. Only the isolated worker
+    # imports it here. A standalone Kit install can use its bundled codec.
+    try:
+        import cv2  # noqa: F401
+    except ImportError:
+        pass
     from isaacsim import SimulationApp
 
     experience = Path(os.environ["EXP_PATH"]) / "isaacsim.exp.base.python.kit"
@@ -32,8 +39,17 @@ def launch(gpu):
          ]}, experience=str(experience))
 
 
+def camera_tiles(pixels, names, resolution):
+    """Views into Kit's row-major RGBA tiles, valid until the next render."""
+    width, height = resolution
+    columns = math.ceil(math.sqrt(len(names)))
+    rows = math.ceil(len(names) / columns)
+    atlas = pixels.reshape(rows, height, columns, width, 4)
+    return {name: atlas[i // columns, :, i % columns] for i, name in enumerate(names)}
+
+
 class View:
-    def __init__(self, app, file, paths, wrist, origin, names, quality, initial):
+    def __init__(self, app, file, paths, wrist, origin, names, quality, initial, tiled=False):
         import carb
         import omni.replicator.core as rep
         import omni.usd
@@ -53,7 +69,8 @@ class View:
         self.wrist = wrist
         self.origin = origin
         self.names = names
-        self.encoder = CameraEncoder(quality)
+        self.encoder = CameraEncoder(quality, workers=min(len(names), 4))
+        self.tiled = tiled and len(names) > 1
         self.bodies = {}
         self.cameras = {}
         self.products = {}
@@ -76,8 +93,15 @@ class View:
             self.cameras[name] = cam.MakeMatrixXform()
         self.set_poses(initial)
         rep.orchestrator.set_capture_on_play(False)
-        for name in names:
-            product = rep.create.render_product("/EHSCameras/" + name, (width, height), force_new=True)
+        # A single render product can sample the same calibrated camera
+        # prims. Each tile retains the full sensor resolution.
+        camera_paths = ["/EHSCameras/" + name for name in names]
+        if self.tiled:
+            products = {"atlas": rep.create.render_product_tiled(camera_paths, (width, height), force_new=True)}
+        else:
+            products = {name: rep.create.render_product(path, (width, height), force_new=True)
+                        for name, path in zip(names, camera_paths, strict=True)}
+        for name, product in products.items():
             annotation = rep.AnnotatorRegistry.get_annotator("rgb", device="cuda:0", do_array_copy=False)
             annotation.attach(product)
             self.products[name] = (product, annotation)
@@ -112,8 +136,12 @@ class View:
         # frame. Read each CUDA annotator before advancing Kit again.
         rep.orchestrator.step(rt_subframes=1, delta_time=0., wait_for_render=True)
         width, height = rig.C270_RESOLUTION
-        images = {key: a.get_data().numpy().reshape(height, width, 4)
-                  for key, (_, a) in self.products.items()}
+        if self.tiled:
+            pixels = self.products["atlas"][1].get_data().numpy()
+            images = camera_tiles(pixels, self.names, (width, height))
+        else:
+            images = {key: a.get_data().numpy().reshape(height, width, 4)
+                      for key, (_, a) in self.products.items()}
         return self.encoder(images)
 
     def close(self):
@@ -131,7 +159,8 @@ def serve(conn):
         gpu, *inputs = conn.recv()
         app = launch(gpu)
         view = View(app, *inputs)
-        conn.send((True, f"Isaac RTX on Kit GPU {gpu}"))
+        layout = "tiled" if view.tiled else "separate"
+        conn.send((True, f"Isaac RTX on Kit GPU {gpu} ({layout} render products)"))
         while True:
             conn.send((True, view.capture(conn.recv())))
     except (EOFError, BrokenPipeError):

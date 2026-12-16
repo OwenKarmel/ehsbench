@@ -28,11 +28,11 @@ def encode(images, quality):
 class CameraEncoder:
     """Encode one set synchronously within an independent rendering process.
 
-    Two CPU workers compress tiles concurrently. The caller can reuse its
+    CPU workers compress tiles concurrently. The caller can reuse its
     readback buffer as soon as this returns. No sets are queued here.
     """
 
-    def __init__(self, quality):
+    def __init__(self, quality, *, workers=2):
         from concurrent.futures import ThreadPoolExecutor
 
         self.quality = quality
@@ -43,7 +43,7 @@ class CameraEncoder:
             return  # standalone Arena without the optional VR wheels
         self._cv = cv2
         cv2.setNumThreads(1)  # only in the dedicated graphics process
-        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="jpeg")
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="jpeg")
 
     def _one(self, image, bgra):
         cv = self._cv
@@ -253,7 +253,7 @@ class StageCameras(_CameraProcess):
 class RtxCameras(_CameraProcess):
     """Send complete pose snapshots to an independent, stopped Kit stage."""
 
-    def __init__(self, stage, cameras, quality, device=None):
+    def __init__(self, stage, cameras, quality, device=None, *, tiled=False):
         from tempfile import TemporaryDirectory
 
         gpu = str(device) if device is not None else os.getenv("CUDA_VISIBLE_DEVICES", "0")
@@ -272,7 +272,7 @@ class RtxCameras(_CameraProcess):
             if not stage.env.env.unwrapped.sim.stage.Flatten().Export(file):
                 raise RuntimeError("Could not export the camera stage")
             inputs = (int(gpu), file, stage.body_paths, stage.env.drives["cameras"]["wrist"],
-                      stage.env.origin, tuple(cameras), quality, stage.poses())
+                      stage.env.origin, tuple(cameras), quality, stage.poses(), tiled)
             super().__init__(command, env, inputs, timeout=300)
 
 

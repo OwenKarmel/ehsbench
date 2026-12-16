@@ -230,13 +230,13 @@ def test_rtx_stage_and_device_selection(monkeypatch):
     from ehsbench.vr_cameras import RtxCameras, _CameraProcess
 
     def launch(self, command, env, inputs, timeout):
-        device, scene, paths, wrist, origin, cameras, quality, poses = inputs
+        device, scene, paths, wrist, origin, cameras, quality, poses, tiled = inputs
         assert device == 1 and env["CUDA_VISIBLE_DEVICES"] == "1"
         assert command[-1] == "ehsbench.vr_rtx"
         assert env["LD_PRELOAD"].endswith("/kit/libcarb.so")
         assert Path(scene).read_text() == "stage"
         assert paths == {"link": "/arm/link"} and poses == {"link": (1, 2, 3)}
-        assert cameras == ("top",) and quality == 85
+        assert cameras == ("side", "top") and quality == 85 and tiled
         self.scene = Path(scene)
 
     monkeypatch.setattr(_CameraProcess, "__init__", launch)
@@ -248,8 +248,24 @@ def test_rtx_stage_and_device_selection(monkeypatch):
     stage = SimpleNamespace(body_paths={"link": "/arm/link"}, env=env, poses=lambda: {"link": (1, 2, 3)})
     with pytest.raises(ValueError, match="numeric"):
         RtxCameras(stage, ("top",), 85, "0000:82:00.0")
-    worker = RtxCameras(stage, ("top",), 85, "1")
+    worker = RtxCameras(stage, ("side", "top"), 85, "1", tiled=True)
     assert not worker.scene.exists()
+
+
+@pytest.mark.parametrize("count,rows,columns", [(1, 1, 1), (2, 1, 2), (3, 2, 2), (4, 2, 2)])
+def test_rtx_tiles_are_full_resolution_row_major_views(count, rows, columns):
+    from ehsbench.vr_rtx import camera_tiles
+
+    names = ("right_wrist", "top", "side", "left_wrist")[:count]
+    rgba = np.arange(rows * 48 * columns * 64 * 4, dtype=np.int32).reshape(rows * 48, columns * 64, 4)
+    tiles = camera_tiles(rgba, names, (64, 48))
+    assert tuple(tiles) == names
+    for i, name in enumerate(names):
+        x, y = i % columns * 64, i // columns * 48
+        np.testing.assert_array_equal(tiles[name], rgba[y:y + 48, x:x + 64])
+        assert np.shares_memory(tiles[name], rgba)
+    with pytest.raises(ValueError):
+        camera_tiles(rgba, names, (32, 48))
 
 
 def test_live_policy_comparison_and_frame_check(tmp_path):
