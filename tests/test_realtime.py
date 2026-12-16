@@ -238,3 +238,22 @@ def test_stock_launcher_never_preloads_private_libraries(monkeypatch, tmp_path):
     monkeypatch.delenv("EHSBENCH_PHYSX")
     run = subprocess.run(["bash", str(wrapper), "true"], capture_output=True, text=True)
     assert run.returncode == 1 and "libehsbench.so" in run.stderr
+
+
+def test_benchmark_only_requires_solver_use_when_enabled(monkeypatch, tmp_path):
+    from ehsbench.arena.accelerator import Accelerator
+    from ehsbench.arena.benchmark import run
+
+    monkeypatch.setenv("EHSBENCH_PHYSX", "stock")
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(synchronize=lambda: None)))
+    ticks = iter((0, 8, 0, 8))
+    sim = SimpleNamespace(get_physics_step_count=lambda: next(ticks), get_physics_dt=lambda: 1 / 240)
+    env = SimpleNamespace(env=SimpleNamespace(unwrapped=SimpleNamespace(sim=sim)), reset=lambda seed: None,
+                          realtime=Accelerator("cuda:0", tmp_path), control_dt=1 / 30,
+                          step=lambda x: SimpleNamespace(state=None, success=False, done=False))
+    args = SimpleNamespace(task="lift_tube", seed=0, scripted=False, commands=np.zeros((1, 14)), save=None,
+                           physics_trace=False, trace_forces=False, pace=False)
+    assert run(env, args)["physx_backend"] == "stock"
+    env.realtime.backend = "accelerated"
+    with pytest.raises(RuntimeError, match="No accelerated solver"):
+        run(env, args)
