@@ -8,8 +8,8 @@ import re
 import zipfile
 
 
-def save_frames(directory, label, panels, cameras, report, read_stamp, *, draws=None):
-    """Write once. No re-encoding, controller trace or live recording hook."""
+def save_frames(directory, label, panels, cameras, report, read_stamp, *, draws=None, grip=None):
+    """Write once. No re-encoding, hand pose trace or live recording hook."""
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", label):
         raise ValueError("Choose a short filename without path components")
     directory = Path(directory)
@@ -43,5 +43,14 @@ def save_frames(directory, label, panels, cameras, report, read_stamp, *, draws=
                 rows.writerow((frame["panel"], frame["stream"], frame["sequence"], frame["delivery"],
                                frame["capture"], *ages))
             archive.writestr("browser.csv", trace.getvalue())
+        if grip is not None:
+            # Only the virtual pulse test provides this signal. Keep the
+            # original ROS timestamps for the two different sampling rates.
+            trace = io.StringIO()
+            rows = csv.writer(trace)
+            rows.writerow(("source", "stamp_ms", "right_gripper_m"))
+            for source, samples in zip(("command", "measured"), grip, strict=True):
+                rows.writerows((source, stamp, gap) for stamp, gap in samples)
+            archive.writestr("gripper.csv", trace.getvalue())
         archive.writestr("metrics.json", json.dumps(report, sort_keys=True, indent=2))
     return output

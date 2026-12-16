@@ -184,11 +184,15 @@ def test_frame_archive_preserves_exact_received_bytes_and_cannot_replace_a_file(
         assert rows[1]["camera"] == "left_wrist" and rows[1]["client_received_ns"] == "55555"
         assert json.loads(archive.read("metrics.json")) == {"task": "lift_tube"}
         assert "browser.csv" not in archive.namelist()
+        assert "gripper.csv" not in archive.namelist()
     # A browser may receive an exposure the separate observer missed.
     event = dict(panel=1, stream=74, sequence=99, delivery=5, capture=123401.5, clockOffset=123300.,
                  arrived=106.5, decoded=110., drawn=116., confirmed=127.25)
-    path = save_frames(tmp_path, "browser", *args, draws=[event])
+    path = save_frames(tmp_path, "browser", *args, draws=[event], grip=([(400, .03)], [(460, .029)]))
     with zipfile.ZipFile(path) as archive:
+        assert list(csv.reader(archive.read("gripper.csv").decode().splitlines()))[1:] == [
+            ["command", "400", "0.03"], ["measured", "460", "0.029"],
+        ]
         rows = list(csv.DictReader(archive.read("browser.csv").decode().splitlines()))
         assert len(rows) == 1 and rows[0]["sequence"] == "99"
         assert [float(rows[0][s + "_age_ms"]) for s in ("arrival", "decoded", "draw", "confirmed")] == [
@@ -237,6 +241,8 @@ def test_multiple_grip_trials_use_separate_baselines_and_clock_offsets():
                            capture=t + offset + 63, sequence=i))
     trials = grip_trials([100, 1250], frames, commands, positions)
     assert trials["count"] == 2
+    assert [r["onset_ms"] for r in trials["events"]] == [1000, 2155]
+    assert all(r["baseline_span_mm"] == 0 for r in trials["events"])
     assert [r["sequence"] for r in trials["events"]] == [0, 1]
     assert [trials["intervals"][k]["median"] for k in
             ("command_ms", "movement_ms", "capture_ms", "draw_ms", "confirmed_ms")] == [10, 57, 63, 84, 98]

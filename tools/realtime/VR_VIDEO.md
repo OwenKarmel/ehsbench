@@ -127,9 +127,12 @@ IK, ROS control path, ordinary follower and task score. It requires a measured 1
 does not use image perception. During demo and switch checks the browser observes the live policy.
 
 The `latency` check starts the browser automatically. With both hands held steady it closes and reopens
-both grippers 24 times. The 1.103 s spacing samples different phases of the 30 Hz and 50 Hz loops. The
+both grippers 24 times. The 1.337 s spacing samples different phases of the 30 Hz and 50 Hz loops. The
 ordinary controller button ends this probe by discarding the trial. No object lift is expected. Each pulse
 must have a separate baseline and its own measured command, joint motion and confirmed right wrist view.
+For this test only, `--save-frames` includes `gripper.csv` with the synthetic right gripper target and
+measured position. Each trial includes the onset in server milliseconds and the observed range of motion
+over the preceding 300 ms. Check that the baseline motion is small compared to the 0.1 mm threshold.
 The test fails if any of those is missing. Read `packet_gaps.grip_trials.intervals` for the median, p95
 and extremes, and `events` for individual timings. All durations start at the simulated thumbstick onset.
 A confirmed frame is the first completed wrist view captured after a measured joint response. It does

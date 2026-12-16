@@ -360,7 +360,7 @@ def main(check_mode, camera_hz=30.):
         from vr_record import save_frames
 
         output = save_frames(".cache/vr-check", label, client.panels, cameras, report, read_stamp,
-                             draws=browser_draws)
+                             draws=browser_draws, grip=(commands, positions) if check_mode == "latency" else None)
         print(f"Saved original WebSocket camera frames to {output}", flush=True)
     if "physics_steps" in source:
         check(source["physics_steps"] == 8 * source["steps"] and math.isclose(source["physics_dt"], 1/240, rel_tol=1e-6),

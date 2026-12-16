@@ -69,7 +69,7 @@ class GripPulses:
 
     count = 24
     start = 1.35
-    period = 1.103  # Deliberately incommensurate with a 20 or 33.33 ms tick.
+    period = 1.337  # Let the fingers settle, then sample a new phase of both clocks.
     end = start + count * period
     duration = int(end) + 4
 

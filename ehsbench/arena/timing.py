@@ -165,9 +165,14 @@ def grip_trials(sticks, frames, commands, positions):
         views = [frame for frame in frames if stick <= frame["confirmed"] < stick + 500]
         if not views:
             raise ValueError("Missing confirmed wrist images during a gripper trial")
-        end = stick + views[0]["clockOffset"] + 500
+        start = stick + views[0]["clockOffset"]
+        end = start + 500
         trial = grip_response(stick, views, [(t, q) for t, q in commands if t < end],
                               [(t, q) for t, q in positions if t < end])
+        trial["onset_ms"] = start
+        # A finger that is still reopening at onset would bias the next
+        # response late. Report the spread over exactly the baseline used.
+        trial["baseline_span_mm"] = float(1000 * np.ptp([q for t, q in positions if start - 300 <= t < start]))
         if trial["movement_ms"] < trial["command_ms"]:
             raise ValueError("Gripper moved before the measured command")
         events.append(trial)
