@@ -72,3 +72,36 @@ def test_native_fk_matches_chain_for_joint_buffers(side, helper, monkeypatch):
             np.testing.assert_array_equal(actual, reference)
     with pytest.raises(ValueError, match="joint coordinates"):
         fast.fk([0.] * 5)
+
+
+def test_native_grasp_rotation_cache_is_private_and_checks_reference(helper, monkeypatch):
+    monkeypatch.setenv("EHSBENCH_REALTIME", str(helper))
+    monkeypatch.setenv("EHSBENCH_NATIVE_IK", "1")
+    arm = rig.arm_ik("right")
+    monkeypatch.setenv("EHSBENCH_NATIVE_IK", "0")
+    baseline = rig.arm_ik("right")
+    for yaw, tilt, twist in [(.32, .7, -.1), (np.float64(.32), .7, -.1), (.1, .9, .37), (.1, -.0, .0)]:
+        expected = baseline.grasp_rotation(yaw, tilt, twist)
+        first = arm.grasp_rotation(yaw, tilt, twist)
+        np.testing.assert_array_equal(first, expected)
+        first[:] = np.nan
+        np.testing.assert_array_equal(arm.grasp_rotation(yaw, tilt, twist), expected)
+    for model in (arm, baseline):
+        model.down = model.down.T.copy()
+    np.testing.assert_array_equal(arm.grasp_rotation(.1, -.0), baseline.grasp_rotation(.1, -.0))
+
+
+def test_native_joint_stop_and_cycle_phase(helper, monkeypatch):
+    monkeypatch.setenv("EHSBENCH_REALTIME", str(helper))
+    monkeypatch.setenv("EHSBENCH_NATIVE_IK", "1")
+    fast = rig.arm_ik("left")
+    monkeypatch.setenv("EHSBENCH_NATIVE_IK", "0")
+    baseline = rig.arm_ik("left")
+    rng = np.random.default_rng(1988)
+    for n in (8, 9, 16, 17, 80, 300, 301, 511, 512):
+        pos = rng.uniform(-1, 1, 3)
+        rot = fast.grasp_rotation(*rng.normal(size=3))
+        q = rng.uniform(fast.low, fast.high)
+        expected = baseline.solve(pos, rot, q, n)
+        for actual, reference in zip(fast.solve(pos, rot, q, n), expected):
+            np.testing.assert_array_equal(actual, reference)

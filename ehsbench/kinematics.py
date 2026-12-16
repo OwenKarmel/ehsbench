@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from struct import pack
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -118,6 +119,7 @@ class ArmIK:
         self._centered = not any(link.joint_pos.any() for link in links if link.joint)
         self._native = None
         self.down = self.fk(READY)[1]
+        self._grasp = None
         if os.getenv("EHSBENCH_REALTIME"):
             from ._native_ik import for_arm
 
@@ -228,7 +230,19 @@ class ArmIK:
     def grasp_rotation(self, yaw: float = 0.0, tilt: float = 0.0, twist: float = 0.0) -> np.ndarray:
         """Approach leaned ``tilt`` rad towards +x, turned ``yaw`` about world z; then ``twist`` about the approach
         (anticlockwise seen from behind the hand, i.e. from above when vertical)."""
+        # A straight motion can keep the same angles through many solves.
+        # Reuse only the exact rotation, never the joint solution. Include
+        # signed zero and the current reference frame in the key.
+        key = None
+        if self._native is not None and all(type(v) in (float, np.float64) for v in (yaw, tilt, twist)):
+            key = (pack("ddd", yaw, tilt, twist), self.down.tobytes())
+            cached = self._grasp
+            if cached is not None and key == cached[0]:
+                return cached[1].copy()
         lean = Rotation.from_euler("z", yaw) * Rotation.from_euler("y", -tilt)
         approach = lean.apply(self.down[:, 0])
         spin = Rotation.from_rotvec(-approach * twist)   # +twist turns the fingers anticlockwise seen from above
-        return (spin * lean).as_matrix() @ self.down
+        matrix = (spin * lean).as_matrix() @ self.down
+        if key is not None:
+            self._grasp = key, matrix.copy()
+        return matrix

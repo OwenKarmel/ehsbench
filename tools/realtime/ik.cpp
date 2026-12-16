@@ -86,7 +86,22 @@ extern "C" bool ehsForward(const Blas& blas, const Link* links, int size, const 
 
 extern "C" bool ehsSolveIK(const Blas& blas, const Link* links, int size, const double* limits,
                            const double* target, const double* rotation, double* q, int iterations) {
+    // A deterministic solve can get stuck at a joint stop or in a short
+    // cycle. Compare to one checkpoint at a time (Brent's algorithm).
+    // Preserve the phase the original iteration budget would have reached.
+    double previous[6];
+    int checkpoint = -1;
     for (int k = 0; k < iterations; ++k) {
+        if (k >= 8) {
+            if (checkpoint >= 0 && !std::memcmp(previous, q, sizeof(previous))) {
+                iterations = k + (iterations - k) % (k - checkpoint);
+                if (iterations == k) break;
+            }
+            if (!(k & (k - 1))) {
+                std::memcpy(previous, q, sizeof(previous));
+                checkpoint = k;
+            }
+        }
         Matrix r = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         Vec p = {}, anchor[6], axis[6];
         if (!forward(blas, links, size, q, p, r, anchor, axis)) return false;
