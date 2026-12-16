@@ -65,6 +65,22 @@ images to the observer per panel. The browser confirmed 1,199 per panel at 59.93
 31.04 ms p95 completion and 89.92 Hz scene rendering. One arrival per panel was replaced
 before drawing. The simulator still takes at most one exposure per control tick.
 
+The 60-to-30 row exposed an occasional delay when the timer chose an intermediate picture
+just before a replacement arrived. The final sender detects two exposures per update over
+the last 16 arrival intervals. If the current picture arrived over a quarter-period before
+the deadline, it can wait up to 8 ms for the next one. It still advances the original clock.
+This rule is inactive for a 30 Hz source forwarded at 30 FPS.
+
+Four 10 s repeats with exact 60-to-30 and four with 30-to-15 showed little difference.
+Across the repeats, the worst per-panel p95 age at the observer ranged from 13.4 to 13.8 ms.
+To force the relative timing to change, the next four 20 s tests used 59.95 and 60.05 FPS
+sources. With each source the slowest screen sustained 29.99 FPS through WebGL completion.
+
+| Source FPS | p95 completion before → after | Draw jitter before → after | Longest gap before → after |
+| --- | ---: | ---: | ---: |
+| 59.95 | 43.60 → 35.21 ms | 5.01 → 5.07 ms | 46.3 → 53.8 ms |
+| 60.05 | 44.59 → 37.26 ms | 3.12 → 3.97 ms | 49.7 → 45.8 ms |
+
 ## Real manipulation with four cameras
 
 These checks ran the seed-zero policy on live observations without ROS. Each independent run made

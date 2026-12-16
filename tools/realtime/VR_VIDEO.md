@@ -70,6 +70,13 @@ leader terminal. Keep moving through several five-second intervals and inspect t
 The counters cover the reported interval. Percentiles use a rolling history. See
 `docs/VIDEO.md` in the VR bridge for details. No images or hand poses are sent in these reports.
 
+Record the leader output with `2>&1 | tee session.log` at the end of the launcher command.
+For a 90 Hz teleoperation test, enable reporting on one headset and keep the robot active for at
+least 30 seconds of full intervals. Run `python3 "$VRLB/tools/headset_report.py" session.log --check-hz 90 --min-seconds 30`.
+Use 72 for a 72 Hz session. The checker examines every fully running interval. It requires at least
+95% of the target input, scene and panel rates, p95 age through WebGL completion at or below
+70 ms on all panels, and no duplicate sequences, reversed sequences, decode errors or skipped fences.
+
 | Option | Default | Effect |
 | --- | --- | --- |
 | `--camera-hz` or `CAMERA_HZ` | 30 | Source sets per second. Zero disables capture. At most one exposure per completed control step |
