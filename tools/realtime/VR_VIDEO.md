@@ -82,6 +82,7 @@ tools/realtime/vr-docker.sh --check teleop
 tools/realtime/vr-docker.sh --check lift
 VR_INPUT_HZ=72 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check lift --browser --save-frames lift1
 VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check teleop --browser
+VR_INPUT_HZ=90 VR_BROWSER_GPU=1 VR_EYE_SIZE=1440 tools/realtime/vr-docker.sh --check teleop --browser
 tools/realtime/vr-docker.sh --check switch --browser
 tools/realtime/vr-docker.sh --check demo --task pick_place_bottle --browser
 VR_DOWN_MBPS=100 VR_RTT_MS=10 tools/realtime/vr-docker.sh --check teleop --browser
@@ -97,6 +98,9 @@ does not use image perception. During demo and switch checks the browser observe
 `VR_INPUT_HZ` defaults to 72. `VR_EYE_SIZE` controls the virtual eye buffer dimensions, 384 pixels square by
 default for software WebGL. `VR_BROWSER_CPUS` accepts a comma-separated list of available CPU numbers. In an
 Isaac check it applies only to the browser helper. In a CPU-only video benchmark it binds the whole test container.
+Set `VR_BROWSER_GPU=1` in a GPU check to draw the virtual stereo scene in headless Chromium using ANGLE and EGL.
+Confirm the device name under `browser.renderer`. This adds work to the workstation GPU, unlike a separate
+headset. It has no effect on the CPU-only `--video-bench` command or a live headset.
 Try `VR_SYNC_PANELS=0` to compare independent display, or `VR_RTT_MS` and `VR_DOWN_MBPS` to emulate a link.
 These options affect the test browser. They do not change the camera calibration or production server.
 
