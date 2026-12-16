@@ -3,6 +3,7 @@
 # Check the shared GPU calendar and reserve the GPU before running a simulation.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$root/tools/realtime/integrations.sh"
 image="${ARENA_IMAGE:-isaaclab_arena:a72262a0f1}"
 cache="${EHSBENCH_HOST_CACHE:-$root/.cache}"
 # Docker cannot create a nested mount point through a read-only bind.
@@ -10,8 +11,8 @@ cache="${EHSBENCH_HOST_CACHE:-$root/.cache}"
 mkdir -p "$root/.cache" "$cache"
 cache="$(realpath "$cache")"
 args=(--rm --shm-size=4g --no-healthcheck
-    -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache"
-    -w /work/ehsbench -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/work/ehsbench
+    "${integration_mounts[@]}" -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache"
+    -w /work/ehsbench -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/work/isaac-sim-accelerator:/work/isaac-camera-streams:/work/ehsbench
     -e EHSBENCH_DISABLE_VIEWPORT -e EHSBENCH_PHYSX -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID
     -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}")
 if [[ ${1:-} == --build ]]; then

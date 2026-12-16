@@ -3,6 +3,7 @@
 # GPU first. The WebXR server listens on loopback unless VR_HOST is set.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$root/tools/realtime/integrations.sh"
 image="${ARENA_IMAGE:-isaaclab_arena:a72262a0f1}"
 vrlb="${VRLB:-$HOME/vr-leader-bench}"
 mrrobo="${MRROBO:-$HOME/MrRobo}"
@@ -56,7 +57,7 @@ if [[ ${1:-} == --video-bench ]]; then
     if [[ -n ${VR_BROWSER_CPUS:-} ]]; then cpus=(--cpuset-cpus "$VR_BROWSER_CPUS"); fi
     exec docker run --rm --init --network none --no-healthcheck --shm-size=1g "${cpus[@]}" \
         -e NVIDIA_VISIBLE_DEVICES=void -e CUDA_VISIBLE_DEVICES= \
-        -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache:ro" -v "$vrlb:/work/vrlb:ro" \
+        "${integration_mounts[@]}" -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache:ro" -v "$vrlb:/work/vrlb:ro" \
         -e ROS_DOMAIN_ID=172 -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
         -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e OMP_NUM_THREADS=1 \
         -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1 \
@@ -65,8 +66,8 @@ fi
 if [[ ${1:-} == --check-policy ]]; then
     shift
     exec docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
-        -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache:ro" -v "$mrrobo:/opt/mrrobo:ro" \
-        -w /work/ehsbench -e PYTHONPATH=/work/ehsbench:/opt/mrrobo:/work/ehsbench/.cache/vr-python \
+        "${integration_mounts[@]}" -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache:ro" -v "$mrrobo:/opt/mrrobo:ro" \
+        -w /work/ehsbench -e PYTHONPATH=/work/isaac-sim-accelerator:/work/isaac-camera-streams:/work/ehsbench:/opt/mrrobo:/work/ehsbench/.cache/vr-python \
         -e EHSBENCH_REALTIME=/work/ehsbench/.cache/realtime -e EHSBENCH_NATIVE_IK -e PYTHONDONTWRITEBYTECODE=1 \
         -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e OMP_NUM_THREADS=1 --entrypoint python "$image" \
         -m ehsbench.arena.check_policy "$@"
@@ -85,7 +86,7 @@ name=()
 if [[ -n ${VR_CONTAINER_NAME:-} ]]; then name=(--name "$VR_CONTAINER_NAME"); fi
 source "$root/tools/realtime/runtime-cache.sh"
 exec docker run --rm --init "${name[@]}" "${runtime_mounts[@]}" --gpus all --shm-size=4g --no-healthcheck --network "$network" \
-    -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache" \
+    "${integration_mounts[@]}" -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache" \
     -v "$vrlb:/work/vrlb:ro" -v "$mrrobo:/opt/mrrobo:ro" -w /tmp \
     -e EHSBENCH_DISABLE_VIEWPORT -e EHSBENCH_PHYSX -e EHSBENCH_RENDER_GPU -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID \
     -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" \

@@ -6,6 +6,24 @@ Use the opt-in launchers from the repository root. The adapter targets one simul
 
 The [measured results and remaining timing limits](RESULTS.md) give per-task throughput, missed deadlines, contact comparisons and camera latency. The two-arm live timings include policy and image generation. See the [offline policy check](#recheck-planner-decisions-offline) to test a new IK build on saved observations without a GPU.
 
+## Optional packages
+
+For ordinary Isaac Lab Arena, launch EHSBench directly with `EHSBENCH_REALTIME` unset. The existing `tools/realtime/docker.sh --baseline` command also bypasses acceleration. No extra packages or native build are needed for either path.
+
+The launchers recognize sibling checkouts of `isaac-sim-accelerator` and `isaac-camera-streams`. Override their locations with `ISAAC_ACCELERATOR_ROOT` and `ISAAC_CAMERAS_ROOT`. Docker mounts the checkouts read-only. A host Python installation alone does not make a package available inside Docker.
+
+For direct Python use, install the packages for the features you need in the Arena interpreter. From the EHSBench root, these commands use local sources.
+
+```bash
+python -m pip install -e ../isaac-camera-streams  # VR image delivery and render workers
+python -m pip install -e ../isaac-sim-accelerator  # optional, Python 3.11+
+python tools/realtime/build.py --with-tests       # accelerator and B601-RS CPU IK
+```
+
+The full CPU test suite uses the camera package. The core simulation and task tests run without either package. To use VR with stock physics, install the camera package and set `EHSBENCH_PHYSX=stock` for the realtime launchers. The optional Lab control optimizations are available when the accelerator package is present. Otherwise `run.sh --lab` in stock mode delegates directly to Isaac Lab. An explicit accelerated run fails if its package or build is missing.
+
+For other benchmarks, install the accelerator independently and use `python -m isaac_sim_accelerator.build` and `python -m isaac_sim_accelerator --lab -m my_task`. The standalone launcher uses its own cache. Existing EHSBench builds continue to use `.cache/realtime` and the same native ABI.
+
 ## Start here
 
 Reserve the GPU first. On the shared Ithaca machine use `gpucal list`, then `gpucal add` for an available slot. The Linux launchers assume Docker with NVIDIA GPU support and the local image `isaaclab_arena:a72262a0f1`. The build downloads pinned PhysX sources and CUDA 12.8.1 compiler components. It needs no GPU. The remaining checks use the GPU. Rebuild after changing C++ or CUDA sources.

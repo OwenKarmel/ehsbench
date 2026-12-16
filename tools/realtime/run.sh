@@ -1,33 +1,32 @@
 #!/usr/bin/env bash
-# In the Arena environment, wrap the usual Python command. Nothing is
-# installed into Isaac Sim or enabled for other processes.
+# Preserve the existing EHSBench interface and keep stock Isaac Lab independent.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-dir="${EHSBENCH_REALTIME_DIR:-$root/.cache/realtime}"
-case "${EHSBENCH_PHYSX:-accelerated}" in
-    accelerated)
-        for file in libehsbench.so mesh.cubin solver.cubin midphase.cubin; do
-            if [[ ! -r "$dir/$file" ]]; then
-                echo "Missing $dir/$file. Run python tools/realtime/build.py first." >&2
-                exit 1
-            fi
-        done
-        export LD_PRELOAD="$dir/libehsbench.so${LD_PRELOAD:+:$LD_PRELOAD}"
-        ;;
-    stock)
-        # Keep the Lab control path and optional CPU IK. Never load the
-        # launch interceptor or any CUDA modules in this mode.
-        ;;
-    *)
-        echo "Set EHSBENCH_PHYSX to accelerated or stock." >&2
-        exit 2
-        ;;
-esac
-export EHSBENCH_REALTIME="$dir"
-export PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+accel="${ISAAC_ACCELERATOR_ROOT:-$root/../isaac-sim-accelerator}"
+cameras="${ISAAC_CAMERAS_ROOT:-$root/../isaac-camera-streams}"
+export PYTHONPATH="$root:$accel:$cameras${PYTHONPATH:+:$PYTHONPATH}"
+export EHSBENCH_REALTIME="${EHSBENCH_REALTIME_DIR:-$root/.cache/realtime}"
 if (( $# == 0 )); then set -- python -m ehsbench.arena.benchmark; fi
-if [[ ${1:-} == --lab ]]; then
-    shift
-    exec "${ISAACLAB_PATH:?Set ISAACLAB_PATH}/isaaclab.sh" -p "$root/ehsbench/arena/accelerator.py" "$@"
+case "${EHSBENCH_PHYSX:-accelerated}" in
+    stock)
+        if [[ $1 != --lab ]]; then exec "$@"; fi
+        ;;
+    accelerated)
+        if [[ ! -r "$EHSBENCH_REALTIME/libehsbench.so" ]]; then
+            echo "Missing $EHSBENCH_REALTIME/libehsbench.so. Run python tools/realtime/build.py first." >&2
+            exit 1
+        fi
+        ;;
+    *) echo "Set EHSBENCH_PHYSX to accelerated or stock." >&2; exit 2 ;;
+esac
+export ISAAC_ACCELERATOR_DIR="$EHSBENCH_REALTIME"
+export ISAAC_PHYSX_BACKEND="${EHSBENCH_PHYSX:-accelerated}"
+if [[ ! -d "$accel/isaac_sim_accelerator" ]] && ! python3 -c 'import isaac_sim_accelerator' 2>/dev/null; then
+    if [[ $ISAAC_PHYSX_BACKEND == stock ]]; then
+        shift
+        exec "${ISAACLAB_PATH:?Set ISAACLAB_PATH}/isaaclab.sh" -p "$@"
+    fi
+    echo "Install isaac-sim-accelerator or set EHSBENCH_PHYSX=stock." >&2
+    exit 1
 fi
-exec "$@"
+exec python3 -m isaac_sim_accelerator "$@"

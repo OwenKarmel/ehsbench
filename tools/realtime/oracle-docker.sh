@@ -2,6 +2,7 @@
 # Run an official simulated Harbor policy, including its camera frame store.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$root/tools/realtime/integrations.sh"
 image="${ARENA_IMAGE:-isaaclab_arena:a72262a0f1}"
 mrrobo="${MRROBO:-$HOME/MrRobo}"
 cache="${EHSBENCH_HOST_CACHE:-$root/.cache}"
@@ -39,8 +40,8 @@ fi
 source "$root/tools/realtime/runtime-cache.sh"
 dir="/opt/mrrobo/harbor/droid/$task"
 exec docker run --rm --init "${runtime_mounts[@]}" --gpus all --shm-size=4g --no-healthcheck \
-    -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache" -v "$mrrobo:/opt/mrrobo:ro" \
-    -w /work/ehsbench -e PYTHONPATH=/work/ehsbench:/opt/mrrobo:/work/ehsbench/.cache/oracle-python \
+    "${integration_mounts[@]}" -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache" -v "$mrrobo:/opt/mrrobo:ro" \
+    -w /work/ehsbench -e PYTHONPATH=/work/isaac-sim-accelerator:/work/isaac-camera-streams:/work/ehsbench:/opt/mrrobo:/work/ehsbench/.cache/oracle-python \
     -e EHSBENCH_WARP_COMMANDS -e EHSBENCH_DISABLE_VIEWPORT -e EHSBENCH_ON_DEMAND_FABRIC \
     -e EHSBENCH_PREFILL_LAYOUTS -e EHSBENCH_CONTROL_GRAPH -e EHSBENCH_PHYSX -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID \
     -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" -e MRROBO_TASK_DIR="$dir" \

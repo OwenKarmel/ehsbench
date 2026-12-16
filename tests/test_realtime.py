@@ -167,37 +167,6 @@ def test_streaming_tick_runs_exactly_eight_steps_at_episode_boundary(won, tick):
         assert base.common_step_counter == base.episode_length_buf[0] == tick + 1
 
 
-@pytest.mark.parametrize("capability", [(8, 9), (12, 0)])
-def test_device_guard(tmp_path, capability):
-    from ehsbench.arena.accelerator import _check_device
-
-    props = SimpleNamespace(major=capability[0], minor=capability[1], name="test",
-                            shared_memory_per_block_optin=101376, warp_size=32)
-    arch = tmp_path / "architecture"
-    arch.write_text("sm_%d%d\n" % capability)
-    _check_device(tmp_path, props)
-    props.shared_memory_per_block_optin = 98304
-    with pytest.raises(RuntimeError, match="shared memory"):
-        _check_device(tmp_path, props)
-
-
-def test_wrong_device_or_unverified_plugin(tmp_path):
-    from ehsbench.arena.accelerator import _check_architecture, _verify_plugin
-
-    _check_architecture(tmp_path, (12, 0))  # Legacy builds had a single target.
-    with pytest.raises(RuntimeError, match="Rebuild with --arch sm_89"):
-        _check_architecture(tmp_path, (8, 9))
-    (tmp_path / "architecture").write_text("sm_89\n")
-    with pytest.raises(RuntimeError, match="Rebuild with --arch sm_120"):
-        _check_architecture(tmp_path, (12, 0))
-    with pytest.raises(RuntimeError, match="Unsupported GPU"):
-        _check_architecture(tmp_path, (9, 0))
-    plugin = tmp_path / "libPhysXGpu_64.so"
-    plugin.write_bytes(b"other build")
-    with pytest.raises(RuntimeError, match="Unsupported GPU PhysX plugin"):
-        _verify_plugin(plugin)
-
-
 def test_replay_uses_the_recorded_layout():
     from ehsbench.arena.benchmark import replay_settings
 
@@ -257,3 +226,47 @@ def test_benchmark_only_requires_solver_use_when_enabled(monkeypatch, tmp_path):
     env.realtime.backend = "accelerated"
     with pytest.raises(RuntimeError, match="No accelerated solver"):
         run(env, args)
+
+
+def test_plain_lab_without_integrations():
+    """Use a fresh interpreter so collection cannot mask new eager imports."""
+    import subprocess
+    from pathlib import Path
+
+    source = """
+import sys
+class BlockIntegrations:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.startswith(("isaac_sim_accelerator", "isaac_camera_streams")):
+            raise AssertionError(fullname)
+sys.meta_path.insert(0, BlockIntegrations())
+from ehsbench.arena.env import EHSBenchEnv, home_action
+from ehsbench.arena.realtime import Accelerator
+import os
+os.environ["EHSBENCH_PHYSX"] = "stock"
+engine = Accelerator("cpu", ".")
+assert not any(engine.counts())
+engine.close()
+"""
+    subprocess.run([sys.executable, "-c", source], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+def test_lab_stock_without_package(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    launcher = tmp_path / "isaaclab.sh"
+    launcher.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
+    launcher.chmod(0o755)
+    # Simulate a host with no accelerator even if the test interpreter has a wheel.
+    (tmp_path / "python3").symlink_to("/bin/false")
+    import os
+    monkeypatch.setenv("PATH", str(tmp_path) + ":" + os.environ["PATH"])
+    monkeypatch.setenv("ISAACLAB_PATH", str(tmp_path))
+    monkeypatch.setenv("ISAAC_ACCELERATOR_ROOT", str(tmp_path))
+    monkeypatch.setenv("EHSBENCH_PHYSX", "stock")
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    wrapper = Path(__file__).resolve().parents[1] / "tools/realtime/run.sh"
+    result = subprocess.check_output(["bash", str(wrapper), "--lab", "-m", "my_task", "--quiet"],
+                                     text=True, cwd=tmp_path)
+    assert result.splitlines() == ["-p", "-m", "my_task", "--quiet"]

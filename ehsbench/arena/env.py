@@ -80,9 +80,13 @@ class EHSBenchEnv:
             app = AppLauncher(headless=headless, enable_cameras=cameras, device=device,
                               kit_args=" ".join(kit_args)).app
             if headless and cameras and os.environ.get("EHSBENCH_REALTIME"):
-                from .control import pause_hidden_viewport
-
-                pause_hidden_viewport()
+                try:
+                    from isaac_sim_accelerator.control import pause_hidden_viewport
+                except ModuleNotFoundError as exc:
+                    if exc.name != "isaac_sim_accelerator":
+                        raise
+                else:
+                    pause_hidden_viewport()
         self.app = app
         import carb
 

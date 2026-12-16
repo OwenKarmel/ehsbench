@@ -17,6 +17,7 @@ fi
 log="${LOG:-$here/logs/vr_follower.log}"; mkdir -p "$(dirname "$log")"
 source "$VRLB/tools/isaacsim_ros2_env.sh" "$ARENA"
 
+export PYTHONPATH="${ISAAC_CAMERAS_ROOT:-$here/../isaac-camera-streams}${PYTHONPATH:+:$PYTHONPATH}"
 # Keep camera selection independent of the physics implementation.
 default_cameras="top ${arm}_wrist side"
 if [[ $arm == both ]]; then default_cameras="top left_wrist right_wrist side"; fi

@@ -13,6 +13,8 @@ dependencies = ["numpy", "scipy", "pillow", "trimesh"]
 
 [project.optional-dependencies]
 test = ["pytest"]
+acceleration = ["isaac-sim-accelerator>=0.1.0"]
+vr = ["isaac-camera-streams>=0.1.0"]
 
 [tool.setuptools.packages.find]
 include = ["ehsbench*"]

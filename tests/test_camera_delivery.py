@@ -134,7 +134,7 @@ def test_docker_check_uses_isolated_network_external_cache_and_named_browser_tar
 
     launchers = tmp_path / "tools/realtime"
     launchers.mkdir(parents=True)
-    for name in ("vr-docker.sh", "runtime-cache.sh"):
+    for name in ("vr-docker.sh", "runtime-cache.sh", "integrations.sh"):
         shutil.copy(Path(__file__).parents[1] / "tools/realtime" / name, launchers / name)
     for rel in ("cache/vr-python/.ready", "v/vr_leader_bench/vr/stage.py", "v/vr_leader_bench/ros/video.py",
                 "m/mrrobo/embodiments/ehsbench_oracle.py"):

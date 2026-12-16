@@ -89,6 +89,10 @@ the robot. The task is to open the tube and lift up the cap.
 
 ## Real-time simulation and VR
 
+Ordinary Isaac Lab Arena runs use stock PhysX. They require neither optional package. EHSBench owns the robot, scenes, tasks, scoring and simulation follower. VR Leader Bench handles controllers, ROS 2 and headset UI. MrRobo supplies scripted policies.
+
+The optional `isaac-sim-accelerator` package provides the CUDA kernels, process-local PhysX adapter and Isaac Lab control optimizations. The separate `isaac-camera-streams` package provides VR frame delivery and offscreen rendering. EHSBench supplies the camera rig and live poses. See the [integration setup](tools/realtime/README.md#optional-packages) for local installs and Docker.
+
 The [RTX 5060 measurements](tools/realtime/RESULTS.md) cover all six live two-arm demos, 19 DROID tasks and three Isaac Lab environments. See the [control and validation guide](tools/realtime/README.md) for the RTX 5060 launcher, the two RTX 5000 Ada configuration, full task benchmarks and exact trajectory comparisons with stock Isaac Sim. Reserve the GPU first. On the shared Ithaca machine use `gpucal list` and `gpucal add`.
 
 The [vr-leader-bench](https://github.com/OwenKarmel/vr-leader-bench) integration connects the two simulated B601-RS arms over ROS 2. The Quest browser can drive each arm, watch the live MrRobo policy or switch tasks. Four camera feeds are available. The stage view follows live simulator poses.
