@@ -120,7 +120,7 @@ struct Kernels {
         CHECK(cuMemAlloc(&convexWork, 16 << 20));
         CHECK(cuMemAlloc(&workspace, 16 << 20));
         CHECK(cuMemAlloc(&plan, 4096));
-        CHECK(cuMemAlloc(&treeStorage, 512 << 10));
+        CHECK(cuMemAlloc(&treeStorage, 1024 << 10));
         CHECK(cuMemAlloc(&topology, 4 << 20));
         return CUDA_SUCCESS;
     }

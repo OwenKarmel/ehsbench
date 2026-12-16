@@ -49,11 +49,40 @@ DEV bool treeLink(Inputs in, unsigned j, unsigned n) {
     }
     return true;
 }
+// The review kernel always uses 512 threads. Scan the packed contact
+// counts by warp, then scan the 16 warp totals. A bad width forces the
+// result over capacity before any velocity addresses are decoded.
+DEV void pairOffsets(unsigned* offsets, unsigned batches, unsigned width) {
+    static_assert(maxPairs <= 512 && FixedTree::maxPatches <= 512);
+    unsigned t = threadIdx.x;
+    __shared__ unsigned baseOffset[16];
+    unsigned lane = t % 32, row = t / 32;
+    unsigned prefix = t >= batches ? 0 : (width && width <= 32 ? width : maxPairs + 1);
+    for (int k = 1; k < 32; k *= 2) {
+        unsigned inc = __shfl_up_sync(FULL_MASK, prefix, k);
+        if (lane >= k) prefix += inc;
+    }
+    if (lane == 31) baseOffset[row] = prefix;
+    __syncthreads();
+    if (!row) {
+        unsigned sum = lane < 16 ? baseOffset[lane] : 0;
+        for (int k = 1; k < 16; k *= 2) {
+            unsigned inc = __shfl_up_sync(FULL_MASK, sum, k);
+            if (lane >= k) sum += inc;
+        }
+        if (lane < 16) baseOffset[lane] = sum;
+    }
+    __syncthreads();
+    if (!t) offsets[0] = 0;
+    if (t < batches) offsets[t + 1] = prefix + (row ? baseOffset[row - 1] : 0);
+    __syncthreads();
+}
+
 extern "C" __global__ void inspectTree(Inputs in, unsigned* plan, TreeStorage* memory, unsigned propagations) {
     auto& a = *in.a;
     auto& d = *in.d;
     unsigned t = threadIdx.x;
-    if (d.numIslands != 1 || d.numSolverBodies > maxBodies || d.numBatches > maxPairs ||
+    if (blockDim.x != 512 || d.numIslands != 1 || d.numSolverBodies > maxBodies || d.numBatches > maxPairs ||
         d.numArticBatches > FixedTree::maxPatches || a.nbArticulations != 1 ||
         !a.isExternalForcesEveryTgsIterationEnabled || a.mMaxLinksPerArticulation > treeSize || !d.numSlabs ||
         d.numSlabs > maxSlabs || a.nbSlabs != d.numSlabs || unsigned(in.loops) > maxParts ||
@@ -78,7 +107,7 @@ extern "C" __global__ void inspectTree(Inputs in, unsigned* plan, TreeStorage* m
     }
     __shared__ unsigned bad, statics, active, onTable;
     __shared__ unsigned predecessor[maxRows], outputSlots[maxBodies * maxSlabs];
-    __shared__ unsigned seen[maxParts];
+    __shared__ unsigned long long seen[maxParts];
     if (!t) bad = statics = active = onTable = 0;
     if (t < maxParts) seen[t] = 0;
     for (unsigned k = t; k < maxRows; k += blockDim.x) predecessor[k] = 0;
@@ -122,24 +151,11 @@ extern "C" __global__ void inspectTree(Inputs in, unsigned* plan, TreeStorage* m
     // Each chain starts in the solver body reference table, may traverse
     // several partitions and terminates in exactly one averaging slot.
     unsigned na = d.numArticBatches, nr = d.numBatches, ns = d.numSlabs;
-    __shared__ unsigned offsets[maxPairs + 1], numPairs, armParts;
-    if (!t) {
-        unsigned totalPairs = 0;
-        offsets[0] = 0;
-        for (unsigned k = 0; k < nr; ++k) {
-            unsigned width = w.blockConstraintBatch[k].mDescStride;
-            if (!width || width > 32) {
-                totalPairs = maxPairs + 1;
-                break;
-            }
-            totalPairs += width;
-            offsets[k + 1] = totalPairs;
-        }
-        numPairs = totalPairs;
-        memory->numPairs = totalPairs;
-        armParts = 0;
-    }
-    __syncthreads();
+    __shared__ unsigned offsets[maxPairs + 1], armParts;
+    if (!t) armParts = 0;
+    pairOffsets(offsets, nr, t < nr ? w.blockConstraintBatch[t].mDescStride : 0);
+    unsigned numPairs = offsets[nr];
+    if (!t) memory->numPairs = numPairs;
     if (numPairs > maxPairs || 2 * numPairs + na > maxRows) {
         if (!t) *plan = bad | 128u;
         return;
@@ -233,7 +249,7 @@ extern "C" __global__ void inspectTree(Inputs in, unsigned* plan, TreeStorage* m
             atomicOr(&active, 1u << r);
             auto mask = a.slabDirtyMasks[p * ns + slab];
             unsigned src = (nr + t) * 192 + (front ? 0 : 96);
-            if ((atomicOr(&seen[p], 1u << slab) & (1u << slab)) ||
+            if ((atomicOr(&seen[p], 1ull << slab) & (1ull << slab)) ||
                 !((mask.x == link && mask.y == src && mask.z == ~0u) ||
                   (mask.z == link && mask.w == src && mask.x == ~0u)))
                 atomicOr(&bad, 512u);
@@ -255,12 +271,12 @@ extern "C" __global__ void inspectTree(Inputs in, unsigned* plan, TreeStorage* m
         *plan = bad | (statics > FixedTree::maxStatic ? 32768u : 0u);
         plan[3] = island.mNumPositionIterations - 2;
         plan[1] = total;
-        // Inline short chains of static contacts on moving objects. Longer
-        // chains go through the ordered solveWalls pass each iteration.
+        // Fall back to a separate solveWalls pass when static contacts
+        // exceed both the shared and device buffers for active bodies.
         unsigned local = 0;
         for (unsigned field = active & onTable; field; field &= field - 1)
             local += d.mRigidStaticContactCounts[__ffs(field) - 1 - first];
-        plan[2] = local > Branch::localSize ? ~0u : active;
+        plan[2] = local > Branch::localSize + TreeStorage::wallCapacity ? ~0u : active;
     }
 }
 
@@ -280,19 +296,18 @@ extern "C" __global__ void solveTree(Inputs in, float elapsed, unsigned active, 
     }
     auto& m = *reinterpret_cast<Branch*>(fixedScratch);
     if (threadIdx.x >= 32) {
-        if (in.d->numBatches) m.pairSolve(in, threadIdx.x - 32, memory, elapsed, repeats);
+        if (in.loops) m.pairSolve(in, threadIdx.x - 32, memory, elapsed, repeats, active);
         return;
     }
     unsigned j = threadIdx.x;
     float dt = in.s->stepDt;
     if (!j) {
         m.memory = memory;
-        m.numPairs = memory->numPairs;
         m.armParts = memory->armParts;
     }
     m.load(*in.a, dt);
     m.loadContacts(in);
-    if (active && active != ~0u) m.loadLocal(in, j, active);
+    if (active && active != ~0u) m.indexLocal(in, j, active);
     if (!j) m.gravity(in);
     __syncwarp();
     for (unsigned k = 0; k < repeats; ++k) {

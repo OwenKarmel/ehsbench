@@ -299,7 +299,7 @@ struct PartitionGraphs {
             savedPropagations = propagations;
             CHECK(kernels.init());
             void* args[] = {&in, &kernels.plan, &kernels.treeStorage, &propagations};
-            CHECK(launch(kernels.review, 1, 1, 1, 256, 1, 1, 0, stream, args, nullptr));
+            CHECK(launch(kernels.review, 1, 1, 1, 512, 1, 1, 0, stream, args, nullptr));
             unsigned plan[4]{};
             CHECK(cuMemcpyDtoHAsync(plan, kernels.plan, sizeof(plan), stream));
             CHECK(cuStreamSynchronize(stream));
@@ -326,8 +326,8 @@ struct PartitionGraphs {
         if (bodies && !std::memcmp(&in, &saved, sizeof(in))) {
             if (!retained) {
                 void* args[] = {&in, &elapsed, &affected, &repeats, &kernels.treeStorage};
-                // One warp for the articulation plus six patch warps.
-                CHECK(launch(kernels.tree, affected == ~0u ? 1 : bodies, 1, 1, 224, 1, 1, 100352, stream, args,
+                // One warp for the articulation plus seven patch warps.
+                CHECK(launch(kernels.tree, affected == ~0u ? 1 : bodies, 1, 1, 256, 1, 1, 100352, stream, args,
                              nullptr));
                 if (affected == ~0u)
                     CHECK(launch(kernels.walls, bodies - 1, 1, 1, 160, 1, 1, 100352, stream, args, nullptr));

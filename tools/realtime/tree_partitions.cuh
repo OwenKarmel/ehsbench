@@ -1,23 +1,26 @@
 // Portions adapted from NVIDIA PhysX. See LICENSE-PhysX.txt for terms.
 // The solver carries split impulses through the closest shared ancestor
 // between adjacent partitions. The last partition propagates to the root.
-constexpr unsigned maxParts = 16, maxSlabs = 32, maxBodies = 32;
-// Warp zero advances the tree. The remaining six warps keep one rigid
-// contact patch per lane, in registers across all position iterations.
-constexpr unsigned maxPairs = 192;
-constexpr unsigned maxRows = 512;
+constexpr unsigned maxParts = 16, maxSlabs = 64, maxBodies = 32;
+// Warp zero advances the tree. Seven other warps each hold 32 rigid
+// patches across iterations. A second bank uses device memory on demand.
+constexpr unsigned pairLanes = 7 * 32, maxPairs = 2 * pairLanes;
+constexpr unsigned maxRows = 896;
 struct PairLane {
     unsigned char left, right, slab, slot;
     unsigned short batch, destA, destB;
 };
 struct TreeStorage {
+    static constexpr unsigned wallCapacity = 256;
+    Rigid walls[wallCapacity];
     Grasp extra[FixedTree::maxPatches];
+    Rigid spill[pairLanes];
     PairLane rows[maxPairs];
     unsigned short dest[FixedTree::maxPatches];
     unsigned pairEnd[maxParts];
     unsigned numPairs, armParts;
 };
-static_assert(sizeof(TreeStorage) <= (512u << 10));
+static_assert(sizeof(TreeStorage) <= (1024u << 10));
 
 struct Branch : FixedTree {
     // Static and moving contacts grow into opposite ends of shared memory.
@@ -25,7 +28,7 @@ struct Branch : FixedTree {
     TreeStorage* memory;
     DEV Grasp& moving(unsigned i) { return i + staticCount < cached ? patch[cached - 1 - i] : memory->extra[i]; }
     State body[maxBodies];
-    unsigned mask[maxBodies + 1];
+    unsigned long long mask[maxBodies + 1];
     unsigned end[maxParts], hold[maxParts], bits[maxParts];
     unsigned char parentLink[maxPatches], object[maxPatches], slab[maxPatches];
     unsigned short next[maxPatches];
@@ -34,10 +37,11 @@ struct Branch : FixedTree {
     unsigned short outputSlot[maxBodies][maxSlabs];
     static constexpr unsigned localSize = 8;
     Rigid local[localSize];
+    DEV Rigid& localPatch(unsigned i) { return i < localSize ? local[i] : memory->walls[i - localSize]; }
     unsigned firstLocal[maxBodies];
-    unsigned numPairs, armParts;
-    // At most one slab of local static patches per body, in SDK order.
-    DEV void loadLocal(Inputs in, unsigned j, unsigned active) {
+    unsigned armParts;
+    // Reserve consecutive ranges for static patches on each active body.
+    DEV void indexLocal(Inputs in, unsigned j, unsigned active) {
         unsigned first = in.d->islandContextPool[0].mBodyStartIndex;
         unsigned count = 0;
         if (j >= first && j < in.d->numSolverBodies && (active & (1u << j)))
@@ -48,30 +52,56 @@ struct Branch : FixedTree {
             if (j >= delta) prefix += inc;
         }
         firstLocal[j] = prefix - count;
-        if (count) {
-            auto& w = in.s->iterativeData;
-            unsigned base = in.d->mRigidStaticContactStartIndices[j - first];
-            for (unsigned i = 0; i < count; ++i) {
-                auto& b = w.blockConstraintBatch[base + i];
-                local[firstLocal[j] + i].load(w, b, __popc(b.mask & ((1u << (j - first)) - 1)));
+        __syncwarp();
+    }
+    // One warp per body. As in solveWalls, each lane processes a chain
+    // of 16 or fewer contacts. Sum the slab results in ascending order.
+    DEV void wallPatches(Inputs in, unsigned id, unsigned lane, float elapsed, bool save, bool load) {
+        unsigned first = in.d->islandContextPool[0].mBodyStartIndex;
+        unsigned r = id - first;
+        unsigned count = in.d->mRigidStaticContactCounts[r];
+        if (!count) return;
+        auto& w = in.s->iterativeData;
+        unsigned start = in.d->mRigidStaticContactStartIndices[r];
+        if (load) {
+            for (unsigned k = lane; k < count; k += 32) {
+                auto& b = w.blockConstraintBatch[start + k];
+                localPatch(firstLocal[id] + k).load(w, b, __popc(b.mask & ((1u << r) - 1)));
             }
         }
         __syncwarp();
-    }
-    DEV void applyLocal(Inputs in, unsigned id, float elapsed, bool save) {
-        unsigned r = id - in.d->islandContextPool[0].mBodyStartIndex;
-        unsigned count = in.d->mRigidStaticContactCounts[r];
-        auto& w = in.s->iterativeData;
-        if (count) {
-            State other{{Vec(0.f), Vec(0.f)}, Vec(0.f), Vec(0.f)};
-            unsigned start = in.d->mRigidStaticContactStartIndices[r];
-            for (unsigned i = 0; i < count; ++i) {
-                auto& p = local[firstLocal[id] + i];
-                p.step(body[id], other, 1.f, 1.f, elapsed);
-                if (save) {
-                    auto& b = w.blockConstraintBatch[start + i];
-                    p.flush(w, b, __popc(b.mask & ((1u << r) - 1)));
-                }
+        State z = body[id];
+        State other{{Vec(0.f), Vec(0.f)}, Vec(0.f), Vec(0.f)};
+        for (unsigned k = lane * 16; k < min(count, lane * 16 + 16); ++k) {
+            auto& p = localPatch(firstLocal[id] + k);
+            p.step(z, other, 1.f, 1.f, elapsed);
+        }
+        unsigned size = (count + 15) / 16;
+        State total = z;
+        for (int k = 1; k < size; ++k) {
+            total.v.x += __shfl_sync(FULL_MASK, z.v.x, k);
+            total.v.y += __shfl_sync(FULL_MASK, z.v.y, k);
+            total.v.z += __shfl_sync(FULL_MASK, z.v.z, k);
+            total.w.x += __shfl_sync(FULL_MASK, z.w.x, k);
+            total.w.y += __shfl_sync(FULL_MASK, z.w.y, k);
+            total.w.z += __shfl_sync(FULL_MASK, z.w.z, k);
+            total.x.x += __shfl_sync(FULL_MASK, z.x.x, k);
+            total.x.y += __shfl_sync(FULL_MASK, z.x.y, k);
+        }
+        __syncwarp();
+        if (!lane) {
+            float scale = 1.f / float(size);
+            total.v *= scale;
+            total.w *= scale;
+            total.x.x *= scale;
+            total.x.y *= scale;
+            body[id] = total;
+        }
+        if (save) {
+            __syncwarp();
+            for (unsigned k = lane; k < count; k += 32) {
+                auto& b = w.blockConstraintBatch[start + k];
+                localPatch(firstLocal[id] + k).flush(w, b, __popc(b.mask & ((1u << r) - 1)));
             }
         }
     }
@@ -87,51 +117,100 @@ struct Branch : FixedTree {
         }
     }
 
-    // All 224 threads arrive after publishing base states and clearing
+    // All 256 threads arrive after publishing base states and clearing
     // masks, again after marking active slabs, and after every partition.
     // Warp zero and the pair warps execute different instruction streams.
     DEV void meet() {
-        static_assert(maxPairs + 32 == 224);
-        asm volatile("bar.sync 2, 224;" ::: "memory");
+        static_assert(pairLanes + 32 == 256);
+        asm volatile("bar.sync 2, 256;" ::: "memory");
+    }
+    // Preserve PhysX's per-lane addition order when there are more
+    // slabs than lanes, then use its XOR reduction before integration.
+    DEV void average(Inputs in, unsigned j, unsigned warp, unsigned affectedBodies, float elapsed, bool save,
+                     bool load) {
+        unsigned ns = in.d->numSlabs;
+        auto& island = in.d->islandContextPool[0];
+        for (unsigned r = island.mBodyStartIndex + warp; r < in.d->numSolverBodies; r += pairLanes / 32) {
+            if (!(affectedBodies & (1u << r))) continue;
+            Velocity z{Vec(0.f), Vec(0.f)};
+            for (unsigned s = j; s < ns; s += 32)
+                if (in.d->solverBodyReferences[(r - island.mBodyStartIndex) * ns + s].mRemappedBodyIndex != ~0u)
+                    z += carried[outputSlot[r][s]] - body[r];
+            for (unsigned k = 16; k; k >>= 1) z.reduce(k);
+            if (!j) {
+                float scale = 1.f / float(max(1, __popcll(mask[r])));
+                body[r] += z * scale;
+            }
+            if (affectedBodies != ~0u) wallPatches(in, r, j, elapsed, save, load);
+            if (j) continue;
+            auto& w = in.s->iterativeData;
+            if (affectedBodies != ~0u) {
+                auto& tx = in.d->solverBodyTxIDataPool[r];
+                body[r].advance(tx, in.s->stepDt);
+                if (save) {
+                    auto* refs = in.d->solverBodyReferences + (r - island.mBodyStartIndex) * ns;
+                    for (unsigned i = 0; i < ns; ++i)
+                        if (refs[i].mRemappedBodyIndex != ~0u)
+                            body[r].write(w.solverBodyVelPool + refs[i].mRemappedBodyIndex, 32);
+                }
+            }
+            if (save)
+                body[r].write(w.solverBodyVelPool + in.d->accumulatedBodyDeltaVOffset + r, in.d->numSolverBodies);
+        }
+    }
+    DEV unsigned loadPair(IterativeSolveDataTGS& w, TreeStorage* plan, unsigned i, PairLane& row, Rigid& patch) {
+        row = plan->rows[i];
+        patch.load(w, w.blockConstraintBatch[row.batch], row.slot);
+        unsigned p = 0;
+        while (i >= plan->pairEnd[p]) ++p;
+        return p;
+    }
+    DEV void markPair(const PairLane& row, const Rigid& patch, unsigned id, float elapsed) {
+        unsigned a = row.left, b = row.right;
+        if (patch.active(body[a], body[b], elapsed)) {
+            atomicOr(mask + a, 1ull << row.slab);
+            atomicOr(mask + b, 1ull << row.slab);
+        }
+        carried[id] = body[a];
+        carried[id + 1] = body[b];
+    }
+    DEV void solvePair(const PairLane& row, Rigid& patch, unsigned id, float elapsed) {
+        unsigned a = row.left, b = row.right;
+        State va{carried[id], body[a].x, body[a].r};
+        State vb{carried[id + 1], body[b].x, body[b].r};
+        float ra = max(1, __popcll(mask[a])), rb = max(1, __popcll(mask[b]));
+        patch.step(va, vb, ra, rb, elapsed);
+        forward(a, id, row.destA, va);
+        forward(b, id + 1, row.destB, vb);
     }
     __device__ __noinline__ void pairSolve(Inputs in, unsigned j, TreeStorage* plan, float elapsed,
-                                           unsigned repeats) {
+                                           unsigned repeats, unsigned active) {
         auto& w = in.s->iterativeData;
-        bool live = j < plan->numPairs;
-        PairLane row{};
+        PairLane row{}, second{};
         Rigid patch;
-        unsigned p = 0;
-        if (live) {
-            row = plan->rows[j];
-            patch.load(w, w.blockConstraintBatch[row.batch], row.slot);
-            while (j >= plan->pairEnd[p]) ++p;
-        }
-        unsigned id = in.d->numArticBatches + 2 * j, a = row.left, b = row.right;
+        Rigid& extra = plan->spill[j];
+        unsigned p = j < plan->numPairs ? loadPair(w, plan, j, row, patch) : ~0u;
+        unsigned q = j + pairLanes < plan->numPairs ? loadPair(w, plan, j + pairLanes, second, extra) : ~0u;
+        unsigned id = in.d->numArticBatches + 2 * j;
+        unsigned nextId = id + 2 * pairLanes;
         for (unsigned z = 0; z < repeats; ++z) {
             meet();
-            if (live) {
-                if (patch.active(body[a], body[b], elapsed)) {
-                    atomicOr(mask + a, 1u << row.slab);
-                    atomicOr(mask + b, 1u << row.slab);
-                }
-                carried[id] = body[a];
-                carried[id + 1] = body[b];
-            }
+            if (p != ~0u) markPair(row, patch, id, elapsed);
+            if (q != ~0u) markPair(second, extra, nextId, elapsed);
             meet();
             for (unsigned k = 0; k < in.loops; ++k) {
-                if (live && p == k) {
-                    State va{carried[id], body[a].x, body[a].r};
-                    State vb{carried[id + 1], body[b].x, body[b].r};
-                    float ra = max(1, __popc(mask[a])), rb = max(1, __popc(mask[b]));
-                    patch.step(va, vb, ra, rb, elapsed);
-                    forward(a, id, row.destA, va);
-                    forward(b, id + 1, row.destB, vb);
-                }
+                if (p == k) solvePair(row, patch, id, elapsed);
+                if (q == k) solvePair(second, extra, nextId, elapsed);
                 meet();
             }
+            average(in, j & 31, j / 32, active, elapsed, z + 1 == repeats, !z);
+            // The tree can solve internal joints concurrently. It must
+            // wait for rigid bodies before applying gravity again.
+            if (z + 1 < repeats) meet();
             elapsed += in.s->stepDt;
         }
-        if (live) patch.flush(w, w.blockConstraintBatch[row.batch], row.slot);
+        if (p != ~0u) patch.flush(w, w.blockConstraintBatch[row.batch], row.slot);
+        if (q != ~0u) extra.flush(w, w.blockConstraintBatch[second.batch], second.slot);
     }
     V impulses[maxSlabs], base;
     unsigned affected[maxSlabs];
@@ -155,7 +234,7 @@ struct Branch : FixedTree {
         mask[j] = 0;
         if (!j) mask[maxBodies] = 0;
         __syncwarp();
-        if (numPairs) meet();
+        meet();
         for (unsigned i = j; i < batches; i += 32) {
             auto& t = moving(i);
             if (load) {
@@ -185,8 +264,8 @@ struct Branch : FixedTree {
             auto& z = body[r];
             V av(x.w, x.v), ad(x.r, x.x), rv(z.w, z.v), rd(z.r, z.x);
             if (t.active(a ? av : rv, a ? rv : av, a ? ad : rd, a ? rd : ad, elapsed_)) {
-                atomicOr(mask + r, 1u << slab[i]);
-                atomicOr(mask + maxBodies, 1u << slab[i]);
+                atomicOr(mask + r, 1ull << slab[i]);
+                atomicOr(mask + maxBodies, 1ull << slab[i]);
             }
             carried[i] = z;
         }
@@ -227,10 +306,10 @@ struct Branch : FixedTree {
     DEV void partition(Inputs in, unsigned j, unsigned p, unsigned slabs, bool save) {
         unsigned lo = p ? end[p - 1] : 0;
         unsigned i = lo + j;
-        if (j < slabs) affected[j] = ~0u;
+        for (unsigned s = j; s < slabs; s += 32) affected[s] = ~0u;
         __syncwarp();
-        unsigned ac = max(1, __popc(mask[maxBodies]));
-        if (i < end[p]) {
+        unsigned ac = max(1, __popcll(mask[maxBodies]));
+        for (; i < end[p]; i += 32) {
             unsigned k = parentLink[i], r = object[i];
             bool a = left[i];
             auto& b = l[k];
@@ -246,7 +325,7 @@ struct Branch : FixedTree {
                 x.write(in.s->iterativeData.solverBodyVelPool + (in.d->numBatches + i) * 192 + (a ? 0 : 96), 32);
             }
             V x = a ? av : rv, y = a ? rv : av, ia = V::Zero(), ib = V::Zero();
-            unsigned rc = max(1, __popc(mask[r]));
+            unsigned rc = max(1, __popcll(mask[r]));
             auto& t = moving(i);
             t.step(x, y, a ? ad : rd, a ? rd : ad, elapsed_, ia, ib, a ? ac : rc, a ? rc : ac);
             unsigned s = slab[i];
@@ -304,44 +383,12 @@ struct Branch : FixedTree {
         }
         __syncwarp();
         unsigned ns = in.d->numSlabs;
+        if (!load) meet();
         markActive(in, j, in.d->numArticBatches, affectedBodies, load);
-        if (numPairs) meet();
+        meet();
         for (unsigned p = 0; p < in.loops; ++p) {
             if (p < armParts) partition(in, j, p, ns, save);
-            if (numPairs) meet();
-        }
-        auto& island = in.d->islandContextPool[0];
-        for (unsigned r = island.mBodyStartIndex; r < in.d->numSolverBodies; ++r) {
-            if (!(affectedBodies & (1u << r))) continue;
-            Velocity z{Vec(0.f), Vec(0.f)};
-            if (j < ns &&
-                in.d->solverBodyReferences[(r - island.mBodyStartIndex) * ns + j].mRemappedBodyIndex != ~0u)
-                z = carried[outputSlot[r][j]] - body[r];
-            for (unsigned k = 16; k; k >>= 1) z.reduce(k);
-            if (!j) {
-                float scale = 1.f / float(max(1, __popc(mask[r])));
-                body[r] += z * scale;
-            }
-        }
-        __syncwarp();
-        // No other block touches an active body. Keep its state in shared
-        // memory until the last iteration, then publish the averaged result
-        // and the initial velocities for PhysX's next position iteration.
-        if (j >= island.mBodyStartIndex && j < in.d->numSolverBodies && (affectedBodies & (1u << j))) {
-            auto& w = in.s->iterativeData;
-            if (affectedBodies != ~0u) {
-                applyLocal(in, j, elapsed, save);
-                auto& tx = in.d->solverBodyTxIDataPool[j];
-                body[j].advance(tx, in.s->stepDt);
-                if (save) {
-                    auto* refs = in.d->solverBodyReferences + (j - island.mBodyStartIndex) * ns;
-                    for (unsigned i = 0; i < ns; ++i)
-                        if (refs[i].mRemappedBodyIndex != ~0u)
-                            body[j].write(w.solverBodyVelPool + refs[i].mRemappedBodyIndex, 32);
-                }
-            }
-            if (save)
-                body[j].write(w.solverBodyVelPool + in.d->accumulatedBodyDeltaVOffset + j, in.d->numSolverBodies);
+            meet();
         }
         __syncwarp();
     }

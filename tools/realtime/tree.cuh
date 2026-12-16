@@ -15,7 +15,7 @@ struct FixedTree {
     V start[treeSize], root;
     PxSpatialMatrix response[treeSize];
     Couple pair[treeSize];
-    static constexpr unsigned maxStatic = 32, maxPatches = 256, cached = 42;
+    static constexpr unsigned maxStatic = 32, maxPatches = 256, cached = 37;
     unsigned contacts[treeSize], offset[treeSize], batch[maxStatic];
     bool front[maxStatic];
     Grasp patch[cached];
