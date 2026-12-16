@@ -65,7 +65,7 @@ The counters cover the reported interval. Percentiles use a rolling history. See
 | `--renderer stage` | stage | Independent EGL renderer with USD geometry, calibrated poses, textures, lighting and shadows |
 | `--render-device` | EGL default | EGL device number, UUID or full PCI address. An independent Kit worker needs a numeric Kit device |
 | `--rtx-tiled` | off | One render product for all full-resolution views. Requires `--renderer isaac-worker` |
-| `&sync=0` in the URL | camera view aligns | Draw available views independently. The normal camera layout may defer a partial synchronized set by one refresh |
+| `&sync=0` in the URL | camera view aligns | Draw independently. The normal layout can defer a partial set one refresh per new matching view, at most twice |
 
 The stage renderer uses rasterized lighting. Use `--renderer isaac` for the live scene's native RTX cameras.
 The experimental `--renderer isaac-worker` uses another Kit process, a flattened stage and current body poses.
@@ -112,6 +112,8 @@ tools/realtime/vr-docker.sh --check teleop
 tools/realtime/vr-docker.sh --check lift
 VR_INPUT_HZ=72 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check lift --browser --save-frames lift1
 VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check teleop --browser
+VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check teleop --browser --cycles 10 --task open_tube
+VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check visual --save-frames alignment1
 VR_INPUT_HZ=90 VR_BROWSER_GPU=1 VR_EYE_SIZE=1440 tools/realtime/vr-docker.sh --check teleop --browser
 VR_INPUT_HZ=90 VR_BROWSER_GPU=1 VR_EYE_SIZE=1440 tools/realtime/vr-docker.sh --check latency
 tools/realtime/vr-docker.sh --check switch --browser
@@ -122,9 +124,21 @@ VR_DOWN_MBPS=100 VR_RTT_MS=10 tools/realtime/vr-docker.sh --check teleop --brows
 For teleoperation and lift with `--browser`, the test drives virtual grip poses in Chromium. The WebXR client
 transforms and sends controller input through its ordinary code. A separate protocol observer receives images
 and state. The teleoperation test requires movement of both arms and grippers and a top → side → top cycle.
+Use `--cycles 10` for one minute of continuous two-arm control and 20 camera switches. Each cycle takes
+six seconds. Choose a task long enough for the requested motion. Only the `teleop` check accepts `--cycles`.
+
 The right-hand lift replays hand poses derived from a successful seed-zero reference. It uses the running leader's
 IK, ROS control path, ordinary follower and task score. It requires a measured 15 cm rise. The hand trajectory
 does not use image perception. During demo and switch checks the browser observes the live policy.
+
+The separate `visual` check uses the same seed-zero approach and final lift with a 5 mm horizontal error
+injected into the virtual hand. It pauses above the tube and uses the right wrist texture from confirmed
+WebGL draws to correct the approach. A red-cap detector compares the centroid with the expected position
+in this specific view. The controller uses the measured pixel displacement for small hand motions near
+that hover. It must bring the error below two pixels in three separate exposures before descending.
+The test discards a trial after five seconds without alignment. It needs the default stage renderer,
+640×480 wrist camera and seed-zero tube. It is a fixture for checking the video feedback loop. It does
+not run during headset operation or change the task policy.
 
 The `latency` check starts the browser automatically. With both hands held steady it closes and reopens
 both grippers 24 times. The 1.719 s spacing samples different phases of the 30 Hz and 50 Hz loops. The
@@ -159,6 +173,8 @@ Read the JSON line beginning with `EHSBench VR check`. Keep these measurements s
 | `video.*.p95_age_ms`, `ready_to_client` | Snapshot to WebSocket receipt, and JPEG-ready to WebSocket receipt, respectively |
 | `synchronization` | Complete and incomplete three-panel sets matched by exposure time and sequence, with arrival skew |
 | `browser.panels` | New textures drawn once per exposure, capture through draw submission, and capture through first observed WebGL fence completion |
+| `browser.startup` | First stereo frame completion time and pre-measurement panel activity, including any early delays during connection and scene setup |
+| `browser.alignment.observations` | Confirmed right wrist sequence, measured cap center and error in pixels, virtual hand correction in mm and capture-to-fence age for each visual alignment decision |
 | `browser.panels[*].distinctFps` | Lower bound on distinct confirmed RGB images per active second. The test joins browser events to the separate observer by panel, stream and sequence. Unmatched images do not contribute |
 | `browser.p95OldestVisibleMs`, `browser.alignedFraction` | Oldest visible image age and simultaneous-panel fraction sampled at every all-panel refresh |
 | `packet_gaps.grip_response` | One lift onset, from virtual thumbstick movement to a 0.1 mm change in the right gripper target and measured position, then the next corresponding wrist capture, draw and confirmation |

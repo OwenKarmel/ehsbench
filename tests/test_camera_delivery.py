@@ -251,3 +251,24 @@ def test_multiple_grip_trials_use_separate_baselines_and_clock_offsets():
         grip_trials([100, 1250], frames[1:], commands, positions)
     with pytest.raises(ValueError, match="separate"):
         grip_trials([100, 100], frames, commands, positions)
+
+
+@pytest.mark.parametrize(("cycles", "rate"), [(1, 72), (10, 90)])
+def test_simulated_headset_repeats_camera_switches_without_releasing_arms(cycles, rate):
+    pytest.importorskip("rclpy")
+    pytest.importorskip("vr_leader_bench")
+    from tools.realtime.check_vr import Client
+
+    client = Client("https://127.0.0.1:1", "teleop", "open_tube", cycles=cycles)
+    transitions = 0
+    pressed = False
+    for t in np.arange(0., 6 * cycles + 1., 1 / rate):
+        hands = client.hands(t)
+        for hand in hands.values():
+            assert hand["squeeze"] == (.5 < t < 6 * cycles + 1)
+            assert not hand["b"]["stick"]
+        current = hands["right"]["b"]["b"]
+        transitions += int(current and not pressed)
+        pressed = current
+    assert transitions == 2 * cycles
+    assert client.hands(6 * cycles + 2)["right"]["b"]["stick"]

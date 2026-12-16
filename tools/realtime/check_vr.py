@@ -37,7 +37,7 @@ def check(condition, message):
 
 
 class Client(FakeHeadset):
-    def __init__(self, url, mode, task, switch=False, gesture=None, browser=False):
+    def __init__(self, url, mode, task, switch=False, gesture=None, browser=False, cycles=1):
         # In browser teleop the protocol client only watches. Only the real
         # application running inside Chromium will send controller messages.
         drive = browser and mode == "teleop"
@@ -45,6 +45,7 @@ class Client(FakeHeadset):
                          immersive=not drive)
         self.mode = mode
         self.gesture = gesture
+        self.cycles = cycles
         self.menu = [{"task": "lift_bottle"}, {"mode": "demo"}] if switch else []
         self.task = "lift_bottle" if switch else task
         self.start_at = self.first = self.end = None
@@ -65,13 +66,14 @@ class Client(FakeHeadset):
             return self.gesture(t)
         phase = max(0., t - 1)
         wave = math.sin(1.2 * phase) * min(1., phase)
+        moving = 6 * self.cycles
         return {
             hand: controller(
                 [0.16 + 0.021 * wave, sign * (0.30 + 0.010 * wave), 0.27 + sign * 0.013 * wave],
-                squeeze=0.5 < t < 7, stick_y=sign * 0.9 * math.sin(1.6 * phase),
+                squeeze=0.5 < t < moving + 1, stick_y=sign * 0.9 * math.sin(1.6 * phase),
                 # Cycle the main camera twice without touching the wrist feeds.
-                b=hand == "right" and (2.5 < t < 2.68 or 5.5 < t < 5.68),
-                stick=hand == "right" and 7.5 < t < 9.5,
+                b=hand == "right" and 0 < t < moving and 2.5 < t % 3 < 2.68,
+                stick=hand == "right" and moving + 1.5 < t < moving + 3.5,
             )
             for hand, sign in (("left", 1), ("right", -1))
         }
@@ -146,7 +148,7 @@ def run_browser(client):
                 benchDebug.status.mode === 'teleop' && benchDebug.status.task === task &&
                 benchDebug.armVisuals.length === 2""", arg=client.task)
             wait_for_video(page)
-            hz, duration = 240, client.gesture.duration if client.gesture else 10
+            hz, duration = 240, client.gesture.duration if client.gesture else 6 * client.cycles + 4
             track = [client.hands(i / hz) for i in range(hz * duration)]
             script = "track => { window.probe.track = track; }"
             if hasattr(client.gesture, "bias_mm"):
@@ -225,7 +227,8 @@ def main(check_mode, camera_hz=30.):
     if gesture and browser:
         node.create_subscription(JointState, common.LEADER_TOPIC,
                                  lambda msg: commands.append(grip_sample(msg)), common.sensor_qos())
-    client = Client(url, mode, task, switch, gesture, browser)
+    cycles = int(os.environ.get("VR_CHECK_CYCLES", "1"))
+    client = Client(url, mode, task, switch, gesture, browser, cycles)
     workers = ExitStack()
     browser_run = browser_report = browser_draws = None
     cameras = {name: [] for name in ("top", "left_wrist", "right_wrist", "side")}
@@ -409,8 +412,11 @@ def main(check_mode, camera_hz=30.):
               and motion[1, :6].max() > 0.1 and motion[1, 6] > 0.01,
               "Right controller did not grasp and lift the tube in teleoperation mode")
     else:
-        check(video[0]["streams"] == 2 and video[0]["switches"] == 2 and
-              all(video[i]["streams"] == 1 for i in (1, 2)), "Expected a top-side-top camera cycle")
+        check(video[0]["streams"] == 2 and video[0]["switches"] == 2 * cycles and
+              all(video[i]["streams"] == 1 for i in (1, 2)), f"Expected {cycles} top-side-top camera cycles")
+        if browser_report:
+            check(browser_report["panels"][0]["switches"] == 2 * cycles,
+                  "Browser missed an external camera switch")
         check(np.all(motion[:, :6].max(axis=1) > 0.01) and np.all(motion[:, 6] > 0.005),
               "Both arms and grippers must move")
 
