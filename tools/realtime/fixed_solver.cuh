@@ -271,12 +271,13 @@ extern "C" __global__ void inspectTree(Inputs in, unsigned* plan, TreeStorage* m
         *plan = bad | (statics > FixedTree::maxStatic ? 32768u : 0u);
         plan[3] = island.mNumPositionIterations - 2;
         plan[1] = total;
-        // Fall back to a separate solveWalls pass when static contacts
-        // exceed both the shared and device buffers for active bodies.
+        // Fall back to a separate solveWalls pass when the static contacts
+        // of active bodies exceed the device buffer.
         unsigned local = 0;
         for (unsigned field = active & onTable; field; field &= field - 1)
             local += d.mRigidStaticContactCounts[__ffs(field) - 1 - first];
-        plan[2] = local > Branch::localSize + TreeStorage::wallCapacity ? ~0u : active;
+        plan[2] = local > TreeStorage::wallCapacity ? ~0u : active;
+        memory->wallCount = local > TreeStorage::wallCapacity ? 0 : local;
     }
 }
 
@@ -303,11 +304,15 @@ extern "C" __global__ void solveTree(Inputs in, float elapsed, unsigned active, 
     float dt = in.s->stepDt;
     if (!j) {
         m.memory = memory;
+        m.reserve(memory->fixedRows, memory->wallCount);
         m.armParts = memory->armParts;
     }
+    __syncwarp();
     m.load(*in.a, dt);
     m.loadContacts(in);
     if (active && active != ~0u) m.indexLocal(in, j, active);
+    __syncwarp();
+    if (in.loops && !in.d->numArticBatches) m.meet();
     if (!j) m.gravity(in);
     __syncwarp();
     for (unsigned k = 0; k < repeats; ++k) {
@@ -334,7 +339,7 @@ extern "C" __global__ void solveTree(Inputs in, float elapsed, unsigned active, 
         auto& w = in.s->iterativeData;
         for (unsigned k = 0; k < m.contacts[j]; ++k) {
             auto ix = m.offset[j] + k;
-            m.patch[ix].flush(w, w.blockConstraintBatch[m.batch[ix]], 0);
+            m.contactRow(ix).flush(w, w.blockConstraintBatch[m.batch[ix]], 0);
         }
     }
 }

@@ -15,10 +15,24 @@ struct FixedTree {
     V start[treeSize], root;
     PxSpatialMatrix response[treeSize];
     Couple pair[treeSize];
-    static constexpr unsigned maxStatic = 32, maxPatches = 256, cached = 37;
+    static constexpr unsigned maxStatic = 32, maxPatches = 256;
     unsigned contacts[treeSize], offset[treeSize], batch[maxStatic];
     bool front[maxStatic];
-    Grasp patch[cached];
+    // Divide one shared buffer according to the current island. Reserve
+    // compact table contacts first. Link contacts use the remaining
+    // space and spill to disjoint device rows when the space runs out.
+    static constexpr unsigned bytes = 44544;
+    alignas(16) char storage[bytes];
+    unsigned cached, localSize;
+    Grasp* staticSpill;
+    DEV void reserve(Grasp* spill, unsigned walls) {
+        static_assert(alignof(Grasp) <= 16 && sizeof(Grasp) % alignof(Surface) == 0);
+        staticSpill = spill;
+        localSize = min(walls, unsigned(bytes / sizeof(Surface)));
+        cached = (bytes - localSize * sizeof(Surface)) / sizeof(Grasp);
+    }
+    DEV Grasp& patch(unsigned i) { return reinterpret_cast<Grasp*>(storage)[i]; }
+    DEV Grasp& contactRow(unsigned i) { return i < cached ? patch(i) : staticSpill[i]; }
     unsigned staticCount;
     DEV void loadContacts(Inputs in) {
         unsigned j = threadIdx.x % 32;
@@ -41,7 +55,7 @@ struct FixedTree {
         if (j < total) {
             auto& b = w.blockConstraintBatch[batch[j]];
             front[j] = b.bodyANodeIndex[0].isArticulation();
-            patch[j].load(w, b, 0);
+            contactRow(j).load(w, b, 0);
         }
         __syncwarp();
     }
@@ -54,7 +68,7 @@ struct FixedTree {
             V v0 = a ? v : V::Zero(), v1 = a ? V::Zero() : v;
             V x = a ? l[j].dm : V::Zero(), y = a ? V::Zero() : l[j].dm;
             V i0 = V::Zero(), i1 = V::Zero();
-            patch[id].step(v0, v1, x, y, elapsed, i0, i1, 1.f, 1.f);
+            contactRow(id).step(v0, v1, x, y, elapsed, i0, i1, 1.f, 1.f);
             sum += a ? i0 : i1;
             v = a ? v0 : v1;
         }

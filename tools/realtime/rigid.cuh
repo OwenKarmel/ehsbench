@@ -250,7 +250,7 @@ struct Fixed {
     Vec normal, tan0, tan1;
     float maxPenBias, staticMu, dynMu, fb, im;
     unsigned broken;
-    DEV void init(const Rigid& p) {
+    DEV void init(const Rigid& p, unsigned nn = 4, unsigned nf = 4) {
         normal = p.normal;
         tan0 = p.tan0;
         tan1 = p.tan1;
@@ -261,45 +261,53 @@ struct Fixed {
         im = p.scales.x;
 #pragma unroll
         for (int j = 0; j < 4; j++) {
-            auto& x = p.point[j];
-            auto& y = p.friction[j];
-            float u = x.resp0 + x.resp1;
-            float v = y.resp0 + y.resp1;
-            point[j] = {x.ra, u > 0.f ? 1.f / u : 0.f, x.error, x.bias, x.applied};
-            friction[j] = {y.ra, v > 0.f ? p.cb / v : 0.f, y.error, y.applied};
+            if (j < nn) {
+                auto& x = p.point[j];
+                float u = x.resp0 + x.resp1;
+                point[j] = {x.ra, u > 0.f ? 1.f / u : 0.f, x.error, x.bias, x.applied};
+            }
+            if (j < nf) {
+                auto& y = p.friction[j];
+                float v = y.resp0 + y.resp1;
+                friction[j] = {y.ra, v > 0.f ? p.cb / v : 0.f, y.error, y.applied};
+            }
         }
     }
-    DEV void store(Rigid& p) const {
+    DEV void store(Rigid& p, unsigned nn = 4, unsigned nf = 4) const {
 #pragma unroll
         for (int j = 0; j < 4; j++) {
-            p.point[j].applied = point[j].applied;
-            p.friction[j].applied = friction[j].applied;
+            if (j < nn) p.point[j].applied = point[j].applied;
+            if (j < nf) p.friction[j].applied = friction[j].applied;
         }
         p.broken = broken;
     }
-    DEV void step(State& a) {
+    DEV void step(State& a, unsigned nn = 4, unsigned nf = 4) {
+        if (!nn) return;
         float deltaV = normal.dot(a.x);
         float relVel = a.v.dot(normal);
         float sum = 0.f, imp = 0.f;
 #pragma unroll
         for (int k = 0; k < 4; ++k) {
+            if (k >= nn) break;
             auto& p = point[k];
             float vel = relVel + a.w.dot(p.ra);
-            float sep = p.error + deltaV + a.r.dot(p.ra);
+            float sep = PxMax(-FLT_MAX, p.error + deltaV + a.r.dot(p.ra));
             float bias = p.rec * fminf(-maxPenBias, p.bias * sep);
-            float f = p.applied + fmaxf(bias - vel * p.rec, -p.applied);
+            float f = fminf(p.applied + fmaxf(bias - vel * p.rec, -p.applied), FLT_MAX);
             float df = f - p.applied;
             sum += df;
-            relVel += im * df;
+            relVel = __fmaf_rn(im, df, relVel);
             a.w += p.ra * df;
             p.applied = f;
             imp += f;
         }
         a.v += (normal * im) * sum;
+        if (!nf) return;
         float s = staticMu * imp, d = dynMu * imp;
         unsigned br = 0;
 #pragma unroll
         for (int k = 0; k < 4; k += 2) {
+            if (k >= nf) break;
             auto& p = friction[k];
             auto& q = friction[k + 1];
             float f = p.impulse(a, tan0, a.x.dot(tan0), fb);
@@ -318,4 +326,29 @@ struct Fixed {
         }
         broken = br;
     }
+};
+
+// A stationary surface with zero velocity targets needs only the
+// moving end of each row. Keep the general solve for a whole body if
+// even one patch could modify the other endpoint or limit its impulse.
+struct Surface : Fixed {
+    unsigned nn, nf;
+    static DEV bool accepts(const Rigid& p) {
+        if (p.nn > 4 || p.nf > 4 || (p.nf & 1) || p.scales.y || p.scales.z != 1.f) return false;
+#pragma unroll
+        for (int j = 0; j < 4; j++) {
+            if (j < p.nn && (p.point[j].target || p.point[j].maxImpulse != FLT_MAX || !p.point[j].rb.isZero()))
+                return false;
+            if (j < p.nf && (p.friction[j].target || !p.friction[j].rb.isZero())) return false;
+        }
+        return true;
+    }
+    DEV void init(const Rigid& p) {
+        nn = p.nn;
+        nf = p.nf;
+        broken = p.broken;
+        Fixed::init(p, nn, nf);
+    }
+    DEV void save(Rigid& p) const { Fixed::store(p, nn, nf); }
+    DEV void step(State& a) { Fixed::step(a, nn, nf); }
 };
