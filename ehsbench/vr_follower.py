@@ -133,6 +133,7 @@ def make_backend_class():
             """Build ``task``'s scene; a running Isaac Sim (from an earlier task) is reused, its old scene closed."""
             from .arena.env import EHSBenchEnv
 
+            self._previous_state = None
             app = None
             if self.env is not None:
                 import gc
@@ -248,6 +249,7 @@ def make_backend_class():
         def reset(self, seed: int) -> str:
             if self._worker is not None:
                 self._worker.reset()
+            self._previous_state = None
             self._state = self.env.reset(seed)
             self._cap_yaw = cap_relative(self._state, self.spec.vessel)[2] if self.spec.capability == "open" else None
             self._cap_turn = 0.0
@@ -307,6 +309,7 @@ def make_backend_class():
 
         def _advance(self) -> None:
             result = self.env.step(self._action)
+            self._previous_state = self._state
             self._state = result.state
             self._record_pose()
             if self._cap_yaw is not None:
@@ -317,6 +320,22 @@ def make_backend_class():
             if result.done:
                 self._ended = True
                 self._won = result.success
+
+        def feedback(self) -> dict | None:
+            from .feedback import arm_feedback
+
+            if self._ended or self._previous_state is None:
+                return None
+            arms = []
+            for arm in self.arms:
+                i = rig.ARMS.index(arm) * 7
+                target = self.env.targets[i:i + 7].copy()
+                # The physical drive follows the slew-limited target, even if
+                # the user's trigger has already reached the end of travel.
+                target[6] = self.env.gripper_applied[arm]
+                arms.append(arm_feedback(self._state.arms[arm], target, self._previous_state.arms[arm],
+                                         self.env.control_dt, self.env.arms[arm].cfg.actuators))
+            return {"source": "isaac", "arms": arms}
 
         def metrics(self) -> dict[str, float]:
             if self._cap_yaw is None:

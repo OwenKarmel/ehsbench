@@ -367,3 +367,34 @@ def test_camera_requests_track_real_steps_and_reset_without_repeating_final_pose
     now += .2
     backend.frames()
     assert sequence[-1] == 7
+
+
+def test_passive_feedback_uses_applied_target_and_contact_pair(backend):
+    from ehsbench import robot
+
+    backend.reset(0)
+    assert backend.feedback() is None
+    backend.step(backend.joint_targets())
+    env = backend.env
+    env.targets = env.home.copy()
+    env.targets[7] += 1.0
+    env.targets[13] = .05
+    env.gripper_applied = {"right": .003}
+    gains = {name: SimpleNamespace(stiffness=200., damping=1., effort_limit_sim=10.) for name in robot.JOINTS}
+    env.arms = {"right": SimpleNamespace(cfg=SimpleNamespace(actuators=gains))}
+    state = backend._state.arms["right"]
+    state.contacts["cap"] = (1.25, 1.75)
+    state.gripper = .001
+    before = env.targets.copy()
+    feedback = backend.feedback()
+    assert feedback["source"] == "isaac" and len(feedback["arms"]) == 1
+    arm = feedback["arms"][0]
+    assert arm["contacts"]["cap"] == [1.25, 1.75]
+    assert arm["joints"][0]["effort"] == 10
+    grip = arm["joints"][6]
+    assert grip["target"] == .003
+    assert grip["velocity"] == pytest.approx(.001 / env.control_dt)
+    assert grip["effort"] == pytest.approx(.4 - grip["velocity"])
+    np.testing.assert_array_equal(env.targets, before)
+    backend.reset(1)
+    assert backend.feedback() is None

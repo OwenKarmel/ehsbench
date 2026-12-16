@@ -107,3 +107,17 @@ OMNI_KIT_ACCEPT_EULA=YES tools/realtime/vr-docker.sh --mode demo --task lift_tub
 ```
 
 For USB access, run `adb reverse tcp:8442 tcp:8442` and visit `http://localhost:8442/` on the headset. For [30 FPS camera teleoperation](tools/realtime/VR_VIDEO.md), use `--mode teleop` and open `http://localhost:8442/?view=cameras&video=1`. The [VR checks](tools/realtime/README.md#test-without-a-headset) can run the headset client in stereo Chromium with the actual simulation, ROS and WebSocket transport. A physical Quest still needs a hands-on test.
+
+## Passive feedback in VR
+
+Pair this checkout with the `passive-feedback` branch of vr-leader-bench. Set `VRLB` to that checkout
+in the normal VR launcher environment. The teleop follower supplies one seven-joint observation per
+selected arm through the optional feedback hook. Existing launch commands and action vectors are unchanged.
+
+The hook reads the last two control observations, the applied gripper target and the configured Isaac
+drive gains. It estimates signed effort using position error and finite-difference velocity, clipped to
+the drive's configured limit. The first six values are in Nm. The gripper is a linear drive in N and
+uses the combined rack settings. The separate vessel and cap contact pairs are measured by the existing
+simulated jaw sensors in N. These filtered contacts exclude the table and rack. There are no new device
+reads, physics steps or motor commands. The headset's colors and pulse patterns are documented in
+`docs/FEEDBACK.md` in vr-leader-bench.
