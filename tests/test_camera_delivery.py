@@ -95,3 +95,37 @@ def test_docker_check_uses_isolated_network_external_cache_and_named_browser_tar
     (tmp_path / "v/vr_leader_bench/ros/video.py").unlink()
     wrong = subprocess.run(command, env=env, capture_output=True, text=True)
     assert wrong.returncode == 2 and "VRLB" in wrong.stderr and not wrong.stdout
+
+
+def test_renderer_profile_only_replays_distinct_poses_after_live_delivery():
+    from ehsbench.arena.benchmark_vr import check_images, profile_camera_worker
+    from ehsbench.vr_cameras import LatestFrames
+
+    inputs = []
+    live = []
+
+    def draw(pose):
+        i = pose["body"][0]
+        inputs.append(i)
+        image = np.zeros((480, 640, 3), dtype=np.uint8)
+        image[16:144, i:i + 100] = 255
+        return encode({"top": image}, 80)
+
+    poses = [{"body": [x, 0, 0]} for x in (2, 20, 2, 50, 100, 100)]
+    worker = LatestFrames(draw)
+    try:
+        worker.set_sink(lambda frames, *_: live.append(frames))
+        worker.submit(poses[0])
+        worker.drain()
+        report = profile_camera_worker(worker, poses, limit=100)
+        assert len(live) == 1 and inputs == [2, 2, 20, 50, 100]
+        assert report["sets"] == 4 and report["frame_changes"] == {"top": 3}
+        assert report["p95_ms"] > 0 and report["sets_per_second"] > 0
+        with pytest.raises(ValueError, match="different poses"):
+            profile_camera_worker(worker, poses[:1], limit=100)
+        # A JPEG comment changes bytes without changing one pixel.
+        jpeg = live[0]["top"]
+        tagged = {"top": jpeg[:2] + b"\xff\xfe\x00\x05abc" + jpeg[2:]}
+        assert check_images([live[0], tagged]) == {"top": 0}
+    finally:
+        worker.close()

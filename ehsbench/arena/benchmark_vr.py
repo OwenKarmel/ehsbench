@@ -27,7 +27,7 @@ def check_images(snapshots):
     from PIL import Image
 
     changes = {name: 0 for name in snapshots[0]}
-    previous = None
+    previous = {}
     for index, snapshot in enumerate(snapshots):
         if snapshot.keys() != changes.keys():
             raise ValueError(f"Incomplete camera set at frame {index}")
@@ -37,9 +37,11 @@ def check_images(snapshots):
                     raise ValueError(f"Unexpected format for {name} at frame {index}")
                 if np.std(np.asarray(frame.convert("L").resize((64, 48)))) < 1:
                     raise ValueError(f"Blank camera image for {name} at frame {index}")
-            if previous and previous[name] != jpeg:
+                # A metadata-only change must never count as a camera moving.
+                pixels = frame.tobytes()
+            if name in previous and previous[name] != pixels:
                 changes[name] += 1
-        previous = snapshot
+            previous[name] = pixels
     return changes
 
 
@@ -59,6 +61,40 @@ def check_actions(path, task, seed, actions):
         raise ValueError(f"First command difference at tick {tick} channel {channel}")
 
 
+def profile_camera_worker(worker, poses, limit):
+    """Time the already warm renderer after the live run, with physics idle.
+
+    Use different poses from across the real trajectory. No input is held
+    pending while the worker is busy. This includes process communication,
+    camera transforms, GPU rendering, readback and JPEG encoding.
+    """
+    distinct = {}
+    for pose in poses:
+        distinct.setdefault(tuple(tuple(row) for row in pose.values()), pose)
+    trajectory = list(distinct.values())
+    indices = np.linspace(0, len(trajectory) - 1, min(len(trajectory), limit), dtype=int)
+    if len(indices) < 2:
+        raise ValueError("A renderer profile needs at least two different poses")
+    worker.set_sink(None)
+    frames, times = [], []
+    start = time.perf_counter()
+    for i in indices:
+        worker.submit(trajectory[i])
+        worker.drain(timeout=30)
+        images = worker.take()
+        if not images:
+            raise RuntimeError("No completed camera set for this pose")
+        frames.append(images)
+        times.append(time.perf_counter())
+    intervals = np.diff([start, *times]) * 1000
+    changes = check_images(frames)
+    if not any(changes.values()):
+        raise RuntimeError("The renderer returned unchanged pixels for the whole trajectory")
+    return dict(sets=len(indices), sets_per_second=len(indices) / (times[-1] - start),
+                median_ms=float(np.median(intervals)), p95_ms=float(np.percentile(intervals, 95)),
+                max_ms=float(intervals.max()), frame_changes=changes)
+
+
 def measure(backend, args):
     start = time.perf_counter()
     payload = backend.scene()
@@ -73,7 +109,7 @@ def measure(backend, args):
     worker = backend._worker
     before = backend.env.realtime.counts() if backend.env.realtime else None
     max_steps = int(backend.time_limit / backend.control_dt)
-    snapshots = []
+    snapshots, profile_poses = [], []
     last_frames = {}
     actions, elapsed, frame_age, send_times, positions = [], [], [], [], []
     ready_ms, wait_ms, sequences = [], [], []
@@ -101,6 +137,8 @@ def measure(backend, args):
         backend.demo_step()
         state = backend.scene_state()
         backend.frames()
+        if args.profile_cameras:
+            profile_poses.append(state["bodies"])
         actions.append(backend._action.copy())
         positions.append(state["bodies"]["vessel"][:3])
         now = time.perf_counter()
@@ -165,6 +203,10 @@ def measure(backend, args):
                       submitted=worker.submitted, camera_hz=len(frame_age) / camera_wall,
                       camera_tail_ms=(camera_wall - wall) * 1000,
                       p95_age_ms=float(np.percentile(frame_age, 95)), max_age_ms=max(frame_age))
+        # Profile only after all counters, timings and validation values have
+        # been finalized. These renders are never counted as live exposures.
+        if args.profile_cameras:
+            report["offline_renderer"] = profile_camera_worker(worker, profile_poses, args.profile_cameras)
     return report
 
 
@@ -179,6 +221,8 @@ def main():
                         help="Require the control and camera rates. Allow one tick of lag in paced mode.")
     parser.add_argument("--check-frames", action="store_true",
                         help="Keep all delivered JPEGs in memory, decode and check them after timing")
+    parser.add_argument("--profile-cameras", type=int, default=0, metavar="COUNT",
+                        help="After the live test, measure independent renderer throughput on distinct saved poses.")
     parser.add_argument("--reference-commands", type=Path,
                         help="Require the live policy to issue exactly the saved commands")
     parser.add_argument("--save-commands", type=Path)
@@ -187,7 +231,9 @@ def main():
     if args.reference_commands and args.save_commands and args.reference_commands.resolve() == args.save_commands.resolve():
         parser.error("Use a separate file for the new commands")
     check_camera_args(parser, args)
-    if args.check_frames and (not args.cameras or not args.camera_hz):
+    if args.profile_cameras and (args.profile_cameras < 2 or args.renderer == "isaac"):
+        parser.error("--profile-cameras requires at least two poses and an independent renderer")
+    if (args.check_frames or args.profile_cameras) and (not args.cameras or not args.camera_hz):
         parser.error("Frame checks require cameras")
     backend = make_backend_class()(args.task, "both", policy=args.policy, cameras=args.cameras,
                                    camera_hz=args.camera_hz, jpeg_quality=args.jpeg_quality, renderer=args.renderer,
