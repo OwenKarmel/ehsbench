@@ -14,15 +14,45 @@ import time
 import traceback
 
 
+class JpegBudget:
+    """Adjust the next set to fit a target JPEG payload, without re-encoding.
+
+    The leader switches between the two fixed views independently. Count
+    the larger one plus both wrists so either selection fits. All images in
+    a set use the same quality. There is no frame queue or timing feedback.
+    """
+
+    def __init__(self, ceiling, target_bytes):
+        self.quality = self.ceiling = ceiling
+        self.floor = min(ceiling, 40)
+        self.target_bytes = max(1, target_bytes)
+
+    def __int__(self):
+        return self.quality
+
+    def observe(self, frames):
+        external = max(len(frames.get("top", b"")), len(frames.get("side", b"")))
+        size = external + sum(len(v) for k, v in frames.items() if k not in ("top", "side"))
+        # Reduce quality quickly on a change in scene complexity. Leave
+        # a deadband and recover gently to avoid flicker at steady load.
+        ratio = size / self.target_bytes
+        if ratio > 1.025:
+            delta = max(1, round(40 * min(ratio - 1, .4)))
+            self.quality = max(self.floor, self.quality - delta)
+        elif ratio < .93:
+            self.quality = min(self.ceiling, self.quality + 1)
+        return frames
+
+
 def encode(images, quality):
     from PIL import Image
 
     frames = {}
     for name, image in images.items():
         buffer = io.BytesIO()
-        Image.fromarray(image).save(buffer, format="JPEG", quality=quality)
+        Image.fromarray(image).save(buffer, format="JPEG", quality=int(quality))
         frames[name] = buffer.getvalue()
-    return frames
+    return quality.observe(frames) if isinstance(quality, JpegBudget) else frames
 
 
 class CameraEncoder:
@@ -49,7 +79,7 @@ class CameraEncoder:
         cv = self._cv
         if not bgra:
             image = cv.cvtColor(image, cv.COLOR_RGBA2BGR)
-        ok, data = cv.imencode(".jpg", image, [cv.IMWRITE_JPEG_QUALITY, self.quality])
+        ok, data = cv.imencode(".jpg", image, [cv.IMWRITE_JPEG_QUALITY, int(self.quality)])
         if not ok:
             raise RuntimeError("JPEG encoding failed")
         return data.tobytes()
@@ -59,7 +89,8 @@ class CameraEncoder:
             rgb = {name: array[..., 2::-1] if bgra else array[..., :3] for name, array in images.items()}
             return encode(rgb, self.quality)
         pending = {name: self._pool.submit(self._one, image, bgra) for name, image in images.items()}
-        return {name: job.result() for name, job in pending.items()}
+        frames = {name: job.result() for name, job in pending.items()}
+        return self.quality.observe(frames) if isinstance(self.quality, JpegBudget) else frames
 
     def close(self):
         if self._pool is not None:

@@ -364,7 +364,8 @@ def main(check_mode, camera_hz=30.):
                   joint_motion=motion.tolist(), vessel_rise_m=max(heights) - heights[0],
                   controller_hz=input_hz, browser=browser_report,
                   triangles=mesh["triangles"], result=client.status["message"])
-    report.update(renderer=source["renderer"], viewer=source["viewer"], jpeg_quality=source["jpeg_quality"])
+    report.update(renderer=source["renderer"], viewer=source["viewer"], jpeg_quality=source["jpeg_quality"],
+                  jpeg_mbps=source["jpeg_mbps"])
     if "physics_steps" in source:
         physics_hz = step_hz * source["physics_steps"] / source["steps"]
         report.update(physics_steps=source["physics_steps"], physics_dt=source["physics_dt"],

@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from ehsbench.vr_cameras import CameraEncoder, encode
+from ehsbench.vr_cameras import CameraEncoder, JpegBudget, encode
 from ehsbench.vr_follower import add_camera_args, check_camera_args
 
 
@@ -47,11 +47,60 @@ def test_camera_encoders_keep_orientation_color_and_each_tile(monkeypatch, pillo
             cv2.setNumThreads(threads)
 
 
+def test_payload_estimate_covers_both_wrists_and_either_fixed_view():
+    budget = JpegBudget(80, 1000)
+    images = dict(top=b"t" * 400, side=b"s" * 350, right_wrist=b"r" * 280, left_wrist=b"l" * 320)
+    assert budget.observe(images) is images and budget.quality == 80
+    images["side"] *= 2
+    budget.observe(images)
+    assert budget.quality == 68
+    for _ in range(100):
+        budget.observe(images)
+    assert budget.quality == 40
+    budget.observe(dict(top=b"t" * 980))
+    assert budget.quality == 40
+    budget.observe(dict(top=b"t" * 800))
+    assert budget.quality == 41
+    for _ in range(100):
+        budget.observe(dict(top=b"t" * 800))
+    assert budget.quality == 80
+    low = JpegBudget(30, 10)
+    low.observe(images)
+    assert low.quality == 30
+
+
+@pytest.mark.parametrize("pillow", [False, True])
+def test_jpeg_budget_changes_the_next_set_once_and_preserves_resolution(monkeypatch, pillow):
+    if pillow:
+        monkeypatch.setitem(sys.modules, "cv2", None)
+    else:
+        cv = pytest.importorskip("cv2")
+        threads = cv.getNumThreads()
+    budget = JpegBudget(82, 12000)
+    images = {name: np.random.default_rng(i).integers(0, 256, (96, 128, 4), dtype=np.uint8)
+              for i, name in enumerate(("top", "left_wrist", "right_wrist", "side"))}
+    auto, fixed = CameraEncoder(budget), CameraEncoder(82)
+    try:
+        first = auto(images)
+        assert first == fixed(images)
+        assert budget.quality == 66
+        second = auto(images)
+        assert all(len(second[k]) < len(first[k]) for k in images)
+        assert all(Image.open(io.BytesIO(buf)).size == (128, 96) for buf in second.values())
+        assert fixed(images) == first
+    finally:
+        fixed.close()
+        auto.close()
+        if not pillow:
+            cv.setNumThreads(threads)
+
+
 def test_camera_options_match_control_rate_and_preserve_explicit_overrides():
     parser = argparse.ArgumentParser()
     add_camera_args(parser)
     args = parser.parse_args([])
     assert args.renderer == "stage" and args.camera_hz == 30 and args.jpeg_quality == 80
+    assert args.jpeg_mbps == 0 and parser.parse_args(["--jpeg-mbps", "10.5"]).jpeg_mbps == 10.5
     assert set(args.cameras) == {"top", "left_wrist", "right_wrist", "side"}
     args = parser.parse_args(["--renderer", "isaac", "--camera-hz", "8", "--jpeg-quality", "91"])
     check_camera_args(parser, args)
@@ -62,7 +111,8 @@ def test_camera_options_match_control_rate_and_preserve_explicit_overrides():
     for invalid in (["--rtx-tiled"], ["--renderer", "isaac", "--rtx-tiled"], ["--cameras", "top", "top"]):
         with pytest.raises(SystemExit):
             check_camera_args(parser, parser.parse_args(invalid))
-    for option, invalid in (("--camera-hz", ("-1", "nan", "inf")), ("--jpeg-quality", ("0", "101"))):
+    for option, invalid in (("--camera-hz", ("-1", "nan", "inf")), ("--jpeg-quality", ("0", "101")),
+                            ("--jpeg-mbps", ("-5", "nan", "inf"))):
         for value in invalid:
             with pytest.raises(SystemExit):
                 check_camera_args(parser, parser.parse_args([option, value]))

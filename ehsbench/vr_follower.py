@@ -96,7 +96,8 @@ def make_backend_class():
                       for spec in TASKS.values())
 
         def __init__(self, task: str, arm: str, *, liquid=None, headless=True, cameras=rig.CAMERAS, camera_hz=DEFAULT_CAMERA_HZ,
-                     jpeg_quality=80, policy: str = DEFAULT_POLICY, renderer="stage", render_device=None, rtx_tiled=False):
+                     jpeg_quality=80, jpeg_mbps=0., policy: str = DEFAULT_POLICY, renderer="stage",
+                     render_device=None, rtx_tiled=False):
             from .arena.env import arm_slice
 
             self.arm = arm
@@ -111,6 +112,7 @@ def make_backend_class():
             self._frame_sequence = 0
             self.camera_period = 1.0 / camera_hz if camera_hz > 0 else float("inf")
             self.jpeg_quality = jpeg_quality
+            self.jpeg_mbps = jpeg_mbps
             self.liquid, self.headless = liquid, headless
             self.policy_name = policy
             self.policy = None
@@ -241,10 +243,14 @@ def make_backend_class():
             self._capture_step, self._last_capture = 0, -1
             self._poses = None
             if self._worker is None and self.cameras:
-                from .vr_cameras import LatestFrames, RtxCameras, StageCameras, encode
+                from .vr_cameras import JpegBudget, LatestFrames, RtxCameras, StageCameras, encode
 
+                quality = self.jpeg_quality
+                if self.jpeg_mbps:
+                    interval = max(self.camera_period, self.control_dt)
+                    quality = JpegBudget(quality, self.jpeg_mbps * 125000 * interval)
                 if self.renderer in {"stage", "isaac-worker"}:
-                    args = self._export(), self.cameras, self.jpeg_quality, self.render_device
+                    args = self._export(), self.cameras, quality, self.render_device
                     if self.renderer == "stage":
                         self._worker = StageCameras(*args)
                     else:
@@ -254,7 +260,7 @@ def make_backend_class():
                     # Compile RTX shaders during setup, just as the stage
                     # worker does. Do not send a reset image into the episode.
                     self.env.images(self.cameras)
-                    self._worker = LatestFrames(lambda images: encode(images, self.jpeg_quality))
+                    self._worker = LatestFrames(lambda images: encode(images, quality))
                 if self._frame_sink is not None:
                     self._worker.set_sink(self._frame_sink)
             # Read the simulator's counter only at the episode boundaries.
@@ -326,7 +332,7 @@ def make_backend_class():
             if self._capture_step and self.cameras:
                 window = dict(steps=self._capture_step, first_ms=self._first_pose_ms,
                               end_ms=self._last_pose_ms + self.control_dt * 1000,
-                              renderer=self.renderer, jpeg_quality=self.jpeg_quality,
+                              renderer=self.renderer, jpeg_quality=self.jpeg_quality, jpeg_mbps=self.jpeg_mbps,
                               viewer=getattr(self._worker, "device", "Isaac Sim"))
                 if self._initial_physics is not None:
                     sim = self.env.env.unwrapped.sim
@@ -382,6 +388,9 @@ def add_camera_args(parser):
     parser.add_argument("--camera-hz", type=float, default=DEFAULT_CAMERA_HZ,
                         help="Capture rate (default 30, at most once per control tick, zero disables video).")
     parser.add_argument("--jpeg-quality", type=int, default=80, help="JPEG quality, 1 to 100 (default 80).")
+    parser.add_argument("--jpeg-mbps", type=float, default=0.,
+                        help="Target total JPEG Mbit/s for the larger fixed view and both wrists. "
+                             "Adapt quality up to --jpeg-quality. Zero keeps quality fixed.")
     parser.add_argument("--cameras", nargs="*", default=list(rig.CAMERAS), choices=rig.CAMERAS,
                         help="Cameras to render and publish (none: --cameras with no names).")
 
@@ -395,6 +404,8 @@ def check_camera_args(parser, args):
         parser.error("Camera rate must be finite and nonnegative")
     if not 1 <= args.jpeg_quality <= 100:
         parser.error("JPEG quality must be in [1, 100]")
+    if not np.isfinite(args.jpeg_mbps) or args.jpeg_mbps < 0:
+        parser.error("JPEG payload rate must be finite and nonnegative")
 
 
 def main(argv=None) -> int:
@@ -416,7 +427,7 @@ def main(argv=None) -> int:
     args.node_name = f"ehsbench_{args.task}_follower"
     backend = make_backend_class()(args.task, args.arm, liquid=args.liquid, headless=not args.window,
                                    cameras=args.cameras, camera_hz=args.camera_hz, policy=args.policy,
-                                   jpeg_quality=args.jpeg_quality,
+                                   jpeg_quality=args.jpeg_quality, jpeg_mbps=args.jpeg_mbps,
                                    renderer=args.renderer, render_device=args.render_device, rtx_tiled=args.rtx_tiled)
     return run_follower(backend, args, f"EHSBench {args.task}, {'both arms' if args.arm == 'both' else args.arm + ' arm'}")
 

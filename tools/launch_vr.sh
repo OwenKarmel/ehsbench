@@ -34,7 +34,8 @@ args=(); for c in "${cams[@]}"; do args+=(--camera "/follower/$c/image_raw/compr
 
 PYTHONPATH="$here:$VRLB${PYTHONPATH:+:$PYTHONPATH}" CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$gpu" \
     "${launcher[@]}" "$ARENA/.venv/bin/python" -m ehsbench.vr_follower --task "$task" --arm "$arm" "${render_args[@]}" \
-    --mode "${MODE:-teleop}" --camera-hz "${CAMERA_HZ:-30}" --jpeg-quality "${JPEG_QUALITY:-80}" --cameras "${cams[@]}" >"$log" 2>&1 &
+    --mode "${MODE:-teleop}" --camera-hz "${CAMERA_HZ:-30}" --jpeg-quality "${JPEG_QUALITY:-80}" \
+    --jpeg-mbps "${JPEG_MBPS:-0}" --cameras "${cams[@]}" >"$log" 2>&1 &
 follower=$!
 trap 'kill $follower 2>/dev/null; wait $follower 2>/dev/null' EXIT
 echo "follower pid $follower (log: $log); waiting for the scene to build..."

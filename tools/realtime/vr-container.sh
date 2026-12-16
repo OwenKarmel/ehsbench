@@ -11,6 +11,7 @@ cd "$root"
 camera_hz="${CAMERA_HZ:-30}"
 stream_fps="${STREAM_FPS:-30}"
 quality="${JPEG_QUALITY:-80}"
+mbps="${JPEG_MBPS:-0}"
 probe_env=()
 prepare_probe() {
     local cache="$root/.cache/vr-browser"
@@ -33,7 +34,7 @@ fi
 lab=("$root/tools/realtime/run.sh" "$ISAACLAB_PATH/isaaclab.sh" -p -m)
 if [[ ${1:-} == --benchmark ]]; then
     shift
-    exec "${lab[@]}" ehsbench.arena.benchmark_vr --camera-hz "$camera_hz" --jpeg-quality "$quality" "$@"
+    exec "${lab[@]}" ehsbench.arena.benchmark_vr --camera-hz "$camera_hz" --jpeg-quality "$quality" --jpeg-mbps "$mbps" "$@"
 fi
 test_mode=
 if [[ ${1:-} == --check ]]; then
@@ -45,7 +46,7 @@ if [[ ${1:-} == --check ]]; then
     fi
 fi
 usage() {
-    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift|visual|latency] [--browser] [--cycles N] [--save-frames NAME]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--rtx-tiled] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N]" >&2
+    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift|visual|latency] [--browser] [--cycles N] [--save-frames NAME]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--rtx-tiled] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N] [--jpeg-mbps M]" >&2
     exit 2
 }
 # Split leader and sensor options. All other live options go to the follower.
@@ -65,12 +66,13 @@ while (($#)); do
             [[ -n $test_mode && ${2:-} =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || usage
             frames=$2
             shift 2 ;;
-        --camera-hz|--stream-fps|--jpeg-quality|--renderer|--render-device|--task)
+        --camera-hz|--stream-fps|--jpeg-quality|--jpeg-mbps|--renderer|--render-device|--task)
             [[ $# -ge 2 ]] || usage
             case "$1" in
                 --camera-hz) camera_hz=$2 ;;
                 --stream-fps) stream_fps=$2 ;;
                 --jpeg-quality) quality=$2 ;;
+                --jpeg-mbps) mbps=$2 ;;
                 --task) task=$2 ;;
                 *) options+=("$1" "$2") ;;
             esac
@@ -78,6 +80,7 @@ while (($#)); do
         --camera-hz=*) camera_hz=${1#*=}; shift ;;
         --stream-fps=*) stream_fps=${1#*=}; shift ;;
         --jpeg-quality=*) quality=${1#*=}; shift ;;
+        --jpeg-mbps=*) mbps=${1#*=}; shift ;;
         --task=*) task=${1#*=}; shift ;;
         *)
             [[ -z $test_mode ]] || usage
@@ -134,7 +137,7 @@ python -m vr_leader_bench.ros.leader --host "$VR_HOST" --vr-port "$VR_PORT" \
     --vr-local-port "$VR_LOCAL_PORT" --robot b601rs --stream-fps "$stream_fps" "${camera_args[@]}" &
 leader=$!
 "${lab[@]}" ehsbench.vr_follower --renderer stage --arm both --seed 0 \
-    --camera-hz "$camera_hz" --jpeg-quality "$quality" "$@" &
+    --camera-hz "$camera_hz" --jpeg-quality "$quality" --jpeg-mbps "$mbps" "$@" &
 follower=$!
 children=("$leader" "$follower")
 cleanup() {

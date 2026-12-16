@@ -191,7 +191,7 @@ def measure(backend, args):
                       p95_ready_ms=float(np.percentile(ready_ms, 95)), p95_wait_ms=float(np.percentile(wait_ms, 95)))
         due = len(actions) if backend.camera_period <= backend.control_dt else int(wall / backend.camera_period)
         report.update(viewer=getattr(worker, "device", "Isaac Sim"), sets=len(frame_age),
-                      requested_hz=1 / backend.camera_period, jpeg_quality=backend.jpeg_quality,
+                      requested_hz=1 / backend.camera_period, jpeg_quality=backend.jpeg_quality, jpeg_mbps=backend.jpeg_mbps,
                       missed_sets=max(0, max(worker.submitted, due) - len(frame_age)),
                       submitted=worker.submitted, camera_hz=len(frame_age) / camera_wall,
                       camera_tail_ms=(camera_wall - wall) * 1000,
@@ -229,7 +229,8 @@ def main():
     if (args.check_frames or args.profile_cameras) and (not args.cameras or not args.camera_hz):
         parser.error("Frame checks require cameras")
     backend = make_backend_class()(args.task, "both", policy=args.policy, cameras=args.cameras,
-                                   camera_hz=args.camera_hz, jpeg_quality=args.jpeg_quality, renderer=args.renderer,
+                                   camera_hz=args.camera_hz, jpeg_quality=args.jpeg_quality, jpeg_mbps=args.jpeg_mbps,
+                                   renderer=args.renderer,
                                    render_device=args.render_device, rtx_tiled=args.rtx_tiled)
     status = 1
     try:
