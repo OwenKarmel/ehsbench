@@ -14,7 +14,7 @@ cache="$(realpath "$cache")"
 if [[ ${1:-} == --prepare-browser ]]; then
     exec "$root/tools/realtime/vr-browser.sh" "$cache" "$image"
 fi
-if [[ ! -f "$mrrobo/mrrobo/embodiments/ehsbench_oracle.py" ]] ||
+if [[ ${1:-} != --video-bench && ! -f "$mrrobo/mrrobo/embodiments/ehsbench_oracle.py" ]] ||
    [[ ${1:-} != --check-policy && ! -f "$vrlb/vr_leader_bench/vr/stage.py" ]]; then
     echo "Set VRLB and MRROBO to the spectator-enabled vr-leader-bench and MrRobo checkouts." >&2
     exit 2
@@ -25,13 +25,27 @@ if [[ ${1:-} != --benchmark && ${1:-} != --prepare && ${1:-} != --check-policy &
 fi
 # Keep the supplemental Python wheels separate from Kit and its dependencies.
 if [[ ! -e "$cache/vr-python/.ready" ]]; then
-    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$cache:/cache" \
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e NVIDIA_VISIBLE_DEVICES=void -e CUDA_VISIBLE_DEVICES= \
+        -v "$cache:/cache" \
         --entrypoint bash "$image" -ec '
             uv pip install --no-deps --target /cache/vr-python --link-mode copy \
                 opencv-python-headless==4.11.0.86 inspect-robots==1.0.0
             touch /cache/vr-python/.ready'
 fi
 if [[ ${1:-} == --prepare ]]; then exit 0; fi
+if [[ ${1:-} == --video-bench ]]; then
+    # This sends controller messages to a real ROS leader. Isolate both
+    # directions from other ROS participants, even on the local machine.
+    cpus=()
+    if [[ -n ${VR_BROWSER_CPUS:-} ]]; then cpus=(--cpuset-cpus "$VR_BROWSER_CPUS"); fi
+    exec docker run --rm --init --network none --no-healthcheck --shm-size=1g "${cpus[@]}" \
+        -e NVIDIA_VISIBLE_DEVICES=void -e CUDA_VISIBLE_DEVICES= \
+        -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache:ro" -v "$vrlb:/work/vrlb:ro" \
+        -e ROS_DOMAIN_ID=172 -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
+        -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e OMP_NUM_THREADS=1 \
+        -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1 \
+        --entrypoint /work/ehsbench/tools/realtime/vr-container.sh "$image" "$@"
+fi
 if [[ ${1:-} == --check-policy ]]; then
     shift
     exec docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \

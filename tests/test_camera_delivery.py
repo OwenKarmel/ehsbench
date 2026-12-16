@@ -92,9 +92,18 @@ def test_docker_check_uses_isolated_network_external_cache_and_named_browser_tar
     assert result[result.index("--name") + 1] == "vr-probe"
     assert (tmp_path / ".cache").is_dir() and f"{tmp_path}/cache:/work/ehsbench/.cache" in result
     assert result[-len(args):] == args
+    bench = [command[0], "--video-bench", "--xr", "--rates", "8", "30"]
+    cpu_env = dict(env, MRROBO="missing", OMNI_KIT_ACCEPT_EULA="", VR_BROWSER_CPUS="4,5,6,7")
+    cpu = subprocess.run(bench, env=cpu_env, capture_output=True, text=True, check=True).stdout.splitlines()
+    assert cpu[cpu.index("--network") + 1] == "none" and "--gpus" not in cpu
+    assert "NVIDIA_VISIBLE_DEVICES=void" in cpu and "CUDA_VISIBLE_DEVICES=" in cpu
+    assert cpu[cpu.index("--cpuset-cpus") + 1] == "4,5,6,7" and cpu[-5:] == bench[1:]
     (tmp_path / "v/vr_leader_bench/ros/video.py").unlink()
     wrong = subprocess.run(command, env=env, capture_output=True, text=True)
     assert wrong.returncode == 2 and "VRLB" in wrong.stderr and not wrong.stdout
+    policy = subprocess.run([command[0], "--check-policy", "trace.npz"], env=dict(env, VRLB="missing"),
+                            capture_output=True, text=True, check=True).stdout.splitlines()
+    assert "--gpus" not in policy and policy[-1] == "trace.npz"
 
 
 def test_renderer_profile_only_replays_distinct_poses_after_live_delivery():

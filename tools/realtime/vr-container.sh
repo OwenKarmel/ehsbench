@@ -11,6 +11,25 @@ cd "$root"
 camera_hz="${CAMERA_HZ:-30}"
 stream_fps="${STREAM_FPS:-30}"
 quality="${JPEG_QUALITY:-80}"
+probe_env=()
+prepare_probe() {
+    local cache="$root/.cache/vr-browser"
+    if [[ -d "$cache/python" ]]; then
+        probe_env+=("PYTHONPATH=$cache/python:$PYTHONPATH" "PLAYWRIGHT_BROWSERS_PATH=$cache/ms"
+                    "LD_LIBRARY_PATH=$cache/lib:$LD_LIBRARY_PATH")
+    fi
+    env "${probe_env[@]}" python -c 'from playwright.sync_api import sync_playwright' || {
+        echo "Run tools/realtime/vr-docker.sh --prepare-browser to install Playwright and Chromium." >&2
+        exit 2
+    }
+}
+if [[ ${1:-} == --video-bench ]]; then
+    shift
+    for arg in "$@"; do
+        case "$arg" in --browser|--xr) prepare_probe; break ;; esac
+    done
+    exec env "${probe_env[@]}" python /work/vrlb/tools/bench_video.py "$@"
+fi
 lab=("$root/tools/realtime/run.sh" "$ISAACLAB_PATH/isaaclab.sh" -p -m)
 if [[ ${1:-} == --benchmark ]]; then
     shift
@@ -77,7 +96,6 @@ if [[ -n $test_mode ]]; then
     fi
     # Browser checks are optional and run on this container's loopback.
     # Keep these libraries out of the live leader and the Kit interpreter.
-    probe_env=()
     if [[ -n $frames ]]; then
         if [[ -e ".cache/vr-check/$frames.zip" ]]; then
             echo "Choose a new name for --save-frames. $frames.zip already exists." >&2
@@ -86,16 +104,8 @@ if [[ -n $test_mode ]]; then
         probe_env+=("VR_SAVE_FRAMES=$frames")
     fi
     if [[ $browser == 1 ]]; then
-        cache="$root/.cache/vr-browser"
+        prepare_probe
         probe_env+=(VR_CHECK_BROWSER=1)
-        if [[ -d "$cache/python" ]]; then
-            probe_env+=("PYTHONPATH=$cache/python:$PYTHONPATH" "PLAYWRIGHT_BROWSERS_PATH=$cache/ms"
-                        "LD_LIBRARY_PATH=$cache/lib:$LD_LIBRARY_PATH")
-        fi
-        env "${probe_env[@]}" python -c 'from playwright.sync_api import sync_playwright' || {
-            echo "Browser check requires Playwright and Chromium. See tools/realtime/README.md." >&2
-            exit 2
-        }
     fi
     export CAMERA_HZ="$camera_hz" STREAM_FPS="$stream_fps" VR_CHECK_TASK="$task"
 fi
