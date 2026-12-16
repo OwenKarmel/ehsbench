@@ -190,6 +190,12 @@ The test discards a trial after five seconds without alignment. It needs the def
 640×480 wrist camera and seed-zero tube. It is a fixture for checking the video feedback loop. It does
 not run during headset operation or change the task policy.
 
+To vary the direction and size of the error for this check only, set `VR_VISUAL_BIAS_MM=x,y`.
+For example, try `VR_VISUAL_BIAS_MM=-6,8 tools/realtime/vr-docker.sh --check visual --p95-video-ms 70`.
+The default is `3,-4`. Use a displacement of 4 to 10 mm. It should be clearly visible in the wrist
+image and stay within the local calibration. The page receives the perturbed hand trajectory.
+It does not receive the offset or the tube position. Inspect `browser.alignment.biasMm` in the result.
+
 The `latency` check starts the browser automatically. With both hands held steady it closes and reopens
 both grippers 24 times. The 1.719 s spacing samples different phases of the 30 Hz and 50 Hz loops. The
 ordinary controller button ends this probe by discarding the trial. No object lift is expected. Each pulse

@@ -67,7 +67,17 @@ class LiftGesture:
 class VisualLift(LiftGesture):
     """Introduce a small tracking error. The page must correct it from video."""
 
-    bias_mm = (3., -4.)
+    def __init__(self, bias_mm="3,-4"):
+        try:
+            x, y = (float(v) for v in bias_mm.split(","))
+            if not 4 <= np.hypot(x, y) <= 10:
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError("Use VR_VISUAL_BIAS_MM=x,y with a displacement of 4 to 10 mm") from exc
+        # The check requires a visible (>10 px) error, within the range
+        # of the local wrist calibration and its bounded corrections.
+        self.bias_mm = (x, y)
+        super().__init__()
 
     def __call__(self, seconds):
         sample = super().__call__(seconds)

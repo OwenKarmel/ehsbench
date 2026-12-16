@@ -210,7 +210,7 @@ def main(check_mode, camera_hz=30.):
     elif check_mode == "visual":
         from vr_lift import VisualLift
 
-        gesture = VisualLift()
+        gesture = VisualLift(os.environ.get("VR_VISUAL_BIAS_MM", "3,-4"))
     elif check_mode == "latency":
         from vr_lift import GripPulses
 

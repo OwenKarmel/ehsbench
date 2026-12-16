@@ -8,6 +8,25 @@ import pytest
 pw = pytest.importorskip("playwright.sync_api")
 
 
+def test_only_the_virtual_hand_receives_the_configured_error():
+    pytest.importorskip("vr_leader_bench")
+    pytest.importorskip("mujoco")
+    import numpy as np
+    from tools.realtime.vr_lift import LiftGesture, VisualLift
+
+    base = LiftGesture()
+    assert VisualLift().bias_mm == (3., -4.)
+    shifted = VisualLift("-6,8")
+    for t, fraction in ((3.9, 0), (4.2, .5), (4.5, 1)):
+        hand, other = base(t)["right"], shifted(t)["right"]
+        delta = np.subtract(other.pop("p"), hand.pop("p"))
+        np.testing.assert_allclose(delta * 1000, np.array([-6, 8, 0]) * fraction, atol=1e-9)
+        assert hand == other
+    for invalid in ("", "0,0", "2,0", "10,1", "-7", "5,3,1", "nan,7", "4,inf"):
+        with pytest.raises(ValueError, match="VR_VISUAL_BIAS_MM"):
+            VisualLift(invalid)
+
+
 def test_virtual_hand_waits_for_three_matching_wrist_exposures():
     script = (Path(__file__).parents[1] / "tools/realtime/vr_visual.js").read_text()
     env = os.environ.copy()

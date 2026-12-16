@@ -152,7 +152,7 @@ def test_docker_check_uses_isolated_network_external_cache_and_named_browser_tar
     result = subprocess.run(command, check=True, env=env, capture_output=True, text=True).stdout.splitlines()
     assert result[result.index("--network") + 1] == "bridge" and "--publish" not in result
     assert result[result.index("--name") + 1] == "vr-probe"
-    assert "VR_STALL_MS" in result
+    assert "VR_STALL_MS" in result and "VR_VISUAL_BIAS_MM" in result
     assert (tmp_path / ".cache").is_dir() and f"{tmp_path}/cache:/work/ehsbench/.cache" in result
     assert result[-len(args):] == args
     bench = [command[0], "--video-bench", "--xr", "--rates", "8", "30"]
