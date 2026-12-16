@@ -1,79 +1,78 @@
-# Isaac Lab GPU acceleration
+# Real-time Isaac Sim control and validation
 
-The shared launcher supports Isaac Lab scripts that create their app with `AppLauncher`. In the pinned Arena runtime use `tools/realtime/run.sh --lab my_script.py` or `tools/realtime/run.sh --lab -m package.module`. It sets CPU physics worker count to zero unless explicitly set, installs the process-local GPU adapter on the first simulation step and reports kernel counts on close. It leaves native controls, camera cadence and episode handling in place.
+Use the opt-in launchers from the repository root. The adapter targets one simulated environment in the pinned Arena image. EHSBench uses two B601-RS arms, 30 Hz control, eight 1/240 s physics steps per action, 192 position iterations and one velocity iteration. The DROID Harbor tasks use their own controller and physics settings. Neither benchmark drops physics steps to catch up.
 
-## Solver paths and validation
+## Start here
 
-The fused solver reads the iteration count, joint offsets, fixed links and parent links from PhysX. It can fuse a single partition with up to two floating articulations shaped as serial chains with optional terminal branches, limited single-axis joints and up to 14 links per articulation. For batched rigid-arm contacts, it checks remapped velocity slots and per-arm slab order before solving. Up to 20 contact entries can be processed across the two arms. Repeated slots, conflicting slab updates or other unsupported layouts select the ordinary solver or graph path.
-
-For articulated scenes with other constraint layouts, the adapter can submit each repeated TGS position iteration as a CUDA graph. It learns the iteration boundary from the original kernel stream. Partition solves and the articulation updates between them stay in order. After the final partition, two recognized kernel sequences allow rigid body and articulation updates to run concurrently. Both branches finish before the next iteration. Other recognized sequences run serially. PhysX still supplies all kernel parameters, friction settings, timestep values and partition indices. The graph contains no simulation results. Contact layouts can change at every step.
-
-The cache holds up to 512 entries per solver thread. A new combination of kernel functions, launch dimensions, shared memory sizes and argument bytes runs directly first. Reuse requires an exact match. Unrecognized launches or iterations over 64 calls flush any queued prefix in order and continue with ordinary launches. The velocity solve and writeback always use the original path.
-
-| Counter | Meaning |
-| --- | --- |
-| `fused` | Steps using the fused single-partition kernel |
-| `graph_steps` | Steps with at least one graph submission |
-| `graph_iterations` | Position iterations submitted as graphs |
-| `multi_partition_iterations` | Graph iterations containing multiple partition solves |
-| `stock` | Steps without either optimization, including cache warmup |
-| `last_fallback` | Last reason, including 64 for a sequence mismatch and 512 for a cold graph cache |
-
-To test partition ordering, changing parameters and fallback on an unexpected kernel, run the following commands inside the Arena container with the CUDA toolkit used by the build. Reserve the GPU before testing.
+Reserve the GPU first. On the shared Ithaca machine use `gpucal list`, then `gpucal add` for an available slot. The Linux launchers assume Docker with NVIDIA GPU support and the local image `isaaclab_arena:a72262a0f1`. The build downloads pinned PhysX sources and CUDA 12.8.1 compiler components. It needs no GPU. The remaining checks use the GPU. Rebuild after changing C++ or CUDA sources.
 
 ```bash
-g++ -std=c++17 -I.cache/realtime-build/cuda-12.8.1/include tests/partition_graphs.cpp -ldl -l:libcuda.so.1 -o /tmp/test-partitions
-tools/realtime/run.sh /tmp/test-partitions
+tools/realtime/docker.sh --build --with-tests
+tools/realtime/docker.sh --preflight
+tools/realtime/docker.sh --test-kernels
 ```
 
-### Measured coverage
-
-On the RTX 5060, the two-camera seed 0 DROID `banana_in_bowl` oracle succeeded in both fresh processes. Joint positions and speeds, link transforms and velocities, and the banana and bowl transforms and velocities matched exactly at every one of 1,152 physics steps. The adapter submitted graphs on 1,098 of those steps. Of 34,038 graph iterations, 16,957 contained multiple partition solves. The remaining 54 steps used ordinary launches. These counts exclude reset.
-
-The traced 9.6 s episode took 22.62 s in stock Isaac Sim and 22.81 s with graphs. Both runs were about 0.42× real time. In a separate instrumented episode, four of every eight physics steps used each path. CUDA events from solver velocity initialization to the start of constraint conclusion averaged 6.31 ms for stock and 5.42 ms for the graph path (576 samples each). The 14% reduction in this portion of the solve did not translate to an end-to-end speedup in the traced comparison. The headless EHSBench lift still used the fused kernel for all 2,288 steps and matched its stock trace exactly.
-
-## VR follower
-
-Use `REALTIME=1 tools/launch_vr.sh lift_tube right 0` with the existing VR dependencies. The default three cameras can be selected explicitly with `CAMERAS="top right_wrist side"`. Use `CAMERAS=""` only when an external viewer supplies the visuals. In a local backend replay of the lift with JPEG encoding, the three cameras at 8 Hz achieved 0.70–0.72×, versus 1.14× without cameras. This excludes ROS transport and headset display.
-
-## EHSBench control
-
-This opt-in EHSBench mode runs one headless scene on the RTX 5060. Each 30 Hz command still advances Isaac Sim by eight 1/240 s physics steps with the original 192 position iterations and one velocity iteration. It serves the `EHSBenchEnv` state and joint-command API. The headless benchmark excludes rendering, training observations and training logs.
-
-## Run on the Linux host
-
-Check the shared GPU calendar and reserve a slot first. The host wrapper uses the local Arena image `isaaclab_arena:a72262a0f1`. The build downloads pinned PhysX sources and CUDA 12.8.1 compiler components. Its outputs live in `.cache/realtime`. Rebuild after changing the CUDA or C++ sources.
-
-Run these commands from the repository root. Set the EULA variable only if you accept NVIDIA's terms.
+The default architecture is `sm_120` for the RTX 5060. For the RTX 5000 Ada cards, [use the workstation settings below](#two-rtx-5000-ada-cards) before building. Set `OMNI_KIT_ACCEPT_EULA=YES` only if you accept NVIDIA's terms.
 
 ```bash
-tools/realtime/docker.sh --build
 export OMNI_KIT_ACCEPT_EULA=YES
-tools/realtime/docker.sh --pace --require-realtime
-```
-
-The default run exercises both arms and grippers for 300 control ticks. To run a complete manipulation task in the same mode, use the scripted lift.
-
-```bash
 tools/realtime/docker.sh --scripted --pace --require-realtime
 ```
 
-The pacing loop sleeps when ahead and keeps every physics step when behind. The benchmark reports wall time after reset and settling, the measured physics clock advance, work per tick, and the number of ticks over 33.33 ms. With pacing, the real-time check fails if cumulative lag ever exceeds one control tick. Without pacing, it requires at least 1.0 simulated second per wall second. A full scripted run must also lift the tube successfully on tick 286.
+With no task options this exercises both arms for 300 control ticks. The scripted command above must lift the tube on tick 286. Measured time excludes startup, reset and settling. Unpaced runs measure throughput. With `--pace` the benchmark sleeps when ahead and checks whether cumulative lag ever exceeds one control period. Averages above 1× can coexist with late ticks.
 
-The generalized build matched the stock lift over 2,288 physics steps and ran at 1.055× including state capture on the Ryzen 7 5700X and RTX 5060. Individual ticks can exceed budget.
+## Try the simulated robot in the headset
 
-### Selecting a GPU and checking the runtime
+The container runs the WebXR server, the ROS 2 Jazzy leader and the simulated two-arm follower. It needs the spectator version of `vr-leader-bench` and the EHSBench policy in `MrRobo`. Set `VRLB` and `MRROBO` if these trees are outside `$HOME`. The first use installs extra Python packages in the host cache. To do that in advance run `tools/realtime/vr-docker.sh --prepare`.
 
-The default build targets the local RTX 5060 (`sm_120`). For an RTX 5000 Ada (`sm_89`) with the same Arena image, use a separate cache and select the physics GPU by PCI order. The host cache holds the compiler, generated USDs, binaries and local results. Docker image layers and Kit's internal caches also need space on their respective filesystems.
+```bash
+tools/realtime/vr-docker.sh --mode demo --task lift_tube
+```
+
+In another terminal, with the Quest connected over USB and debugging authorized, run `adb reverse tcp:8442 tcp:8442`. Open `http://localhost:8442/` in the headset browser and select **Enter with passthrough**. The desktop browser also works as a spectator. The server binds to loopback by default. The ROS discovery range is local to the host, with domain 137 by default. Use a dedicated domain and keep this demo separate from physical robots.
+
+- **Watch demo** runs the policy against the current simulation. Use the sticks to move or the grips to reposition and scale the room.
+- **Teleoperate** lets each controller drive one arm. Hold a grip to start and move, then push that stick forward or back to open or close the gripper. Switch task or mode from the menu.
+- Press Ctrl+C at the terminal to stop. Remove a USB mapping you created with `adb reverse --remove tcp:8442`.
+
+### Test without a headset
+
+```bash
+tools/realtime/vr-docker.sh --check teleop
+tools/realtime/vr-docker.sh --check demo
+tools/realtime/vr-docker.sh --benchmark --task open_tube --require-realtime \
+    --save-commands .cache/open_tube.npz --save-timing .cache/open_tube-times.npz
+```
+
+The checks use an isolated Docker network. A synthetic WebSocket client drives the grips or watches a demo while a ROS subscriber measures the simulated joints. These checks cover the message transport and JPEG decoding. They cannot measure motion-to-photon latency on a physical Quest. The benchmark runs the actual policy, simulation, stage poses and camera worker without the network. It reports setup and initial planning separately, measures every subsequent decision, verifies the clock and decodes the last full set of images.
+
+The default stage renderer exports USD geometry, transforms and materials, then renders four calibrated 640×480 views from the most recent live poses in a separate EGL process. It encodes JPEGs at 8 Hz and replaces a pending view when busy. The headset can also display the scene in 3D. The stage renderer uses rasterized lighting and shadows. Select `--renderer isaac` to compare native Isaac RTX rendering, which performs camera work on the simulation thread. The DROID harness below always uses its original Isaac cameras.
+
+For an existing local Isaac Lab and ROS installation, `REALTIME=1 tools/launch_vr.sh lift_tube both 0` runs the same stage follower. Set `CAMERAS="top right_wrist side"` for a subset and `CAMERAS=""` for control only.
+
+## Two RTX 5000 Ada cards
+
+The compiler targets CUDA 12.8. PyTorch in this image uses CUDA 13.0. [NVIDIA lists driver branch 580](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html) as the minimum for ordinary CUDA 13.x minor version compatibility. Treat driver 570.207 as a compatibility risk. A cross-build cannot verify execution, numerical equivalence or speed on Ada. The preflight verifies the GPU PhysX plugin hash, executes a real PyTorch CUDA operation, checks the selected device and loads the compiled modules. Even stock PhysX requires a working image and driver.
+
+Put the checkout, caches and results on `/data` when the root volume is short on space. Docker's own image storage is separate. Check its location before loading an image. Use a distinct cache for each architecture.
 
 ```bash
 export EHSBENCH_HOST_CACHE=/data/$USER/ehsbench-cache
 export CUDA_VISIBLE_DEVICES=0
-tools/realtime/docker.sh --build --arch sm_89
+tools/realtime/docker.sh --build --arch sm_89 --with-tests
 tools/realtime/docker.sh --preflight
+tools/realtime/docker.sh --render-devices
+tools/realtime/docker.sh --test-kernels
 ```
 
-The preflight checks the plugin hash, makes a PyTorch CUDA launch, verifies shared memory and warp size and loads the compiled CUDA modules. It requires a GPU reservation. The compiler targets CUDA 12.8, while PyTorch in this Arena image uses CUDA 13.0. [NVIDIA's CUDA compatibility table](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html) lists driver branch 580 as the minimum for ordinary CUDA 13.x minor version compatibility. Check compatibility with the entire image before using a host running driver 570. A cross-build alone cannot certify numerical equivalence on Ada. Run the stock and accelerated checks below on each target. An unverified PhysX GPU plugin will fail closed. The `--baseline` option runs without the adapter.
+The launchers request PCI bus order for CUDA. Check that the physics process sees the card at `0000:41:00.0`. The EGL worker accepts a GPU UUID, PCI address or EGL index. It uses [EGL_EXT_device_persistent_id](https://registry.khronos.org/EGL/extensions/EXT/EGL_EXT_device_persistent_id.txt) to match the UUID and the NVIDIA driver's PCI information. For the second card confirm `0000:82:00.0` in the device list and reserve both GPUs before the following benchmark.
+
+```bash
+export EHSBENCH_RENDER_GPU=0000:82:00.0
+tools/realtime/vr-docker.sh --benchmark --task lift_tube --require-realtime
+```
+
+This splits the stage views from physics. The physics of one environment stays on one card. Test the stock comparison on the target before relying on a new build.
 
 ## Check physics against stock Isaac Sim
 
@@ -85,9 +84,58 @@ tools/realtime/docker.sh --reference .cache/lift-240.npz --require-realtime
 tools/realtime/docker.sh --scripted --require-realtime
 ```
 
-The first command runs the stock simulator in a fresh process. New traces include the task and seed. Replay uses those defaults and rejects conflicting options. Supply the original task and seed explicitly for older traces. The second replays its inputs with acceleration and checks both speed and exact numeric equality. It compares all joint positions and speeds, all link and movable-object poses and velocities after every physics step, plus finger forces, success, termination and timeout at control rate. A discrepancy or unexpected step count fails the run. Omit `--physics-trace` on the baseline for a control-rate comparison. The third command measures speed without the extra readbacks.
+The first command runs the stock simulator in a fresh process. New traces include the task and seed. Replay uses those defaults and rejects conflicting options. Supply the original task and seed explicitly for older traces. The second replays its inputs with acceleration and checks both speed and exact numeric equality. It compares all joint positions and speeds, all link and movable-object poses and velocities after every physics step, plus finger forces, success, termination and timeout at control rate. A discrepancy or unexpected step count fails the run. Omit `--physics-trace` on the baseline for a control-rate comparison. Use `--trace-forces` on the baseline to include every joint wrench and the existing contact sensors at physics rate. To check a live policy, replace `--scripted` with `--commands .cache/open_tube.npz` on the baseline and choose a separate path for the trajectory. The third command measures speed without the extra readbacks.
 
 The same comparison works with the default moving-arm commands. Pass the same `--task` and `--seed` on both sides. For example, use `--seed 3 --steps 120` on the baseline and `--seed 3` on the replay. The saved action count determines replay length.
+
+## Check an official DROID Harbor policy
+
+The wrapper accepts the task directory name under `$MRROBO/harbor/droid`. Use a fresh output directory under `.cache` each time. Both processes run the policy against live observations. The harness records actions for comparison only. It checks the two original 256×256 camera streams, the saved frame identities, the physics clock, policy outcomes and the final score. Supplying `--placement-seed` also pins Arena's initial layout pool before the episode reset.
+
+```bash
+tools/realtime/oracle-docker.sh --baseline banana_in_bowl --placement-seed 0 \
+    --out .cache/stock-banana --trace-forces
+tools/realtime/oracle-docker.sh banana_in_bowl --placement-seed 0 \
+    --out .cache/check-banana --trace --reference .cache/stock-banana/trace.npz
+tools/realtime/oracle-docker.sh banana_in_bowl --placement-seed 0 \
+    --out .cache/fast-banana --require-success --require-realtime
+```
+
+The first two runs check physics and actions at every step, including a separate trace of the settling motion. The comparison uses exact numeric equality. Read `differences` in `benchmark.json` if comparison fails. A policy can succeed even if an individual sample differs. In particular, very small differences in summed normal and tangential contact sensor readings also occurred across separate stock runs. Repeat the stock run with the same reference to measure that variability. Use `--trace` instead of `--trace-forces` on the baseline for a motion and action check without the additional force readbacks.
+
+The final run measures throughput without tracing. The clock starts at the first command, includes subsequent policy decisions, camera rendering and saving, and ends with the last step or saved frame. Startup, settling, the first policy decision and final report generation are outside that interval. The report lists setup time and any layout precomputation. The total step count, per-step timings and complete RGB files are retained. Use a Python installation with NumPy at the repository root to check saved images separately.
+
+```bash
+python -m ehsbench.arena.oracle_frames .cache/check-banana --reference .cache/stock-banana
+```
+
+For an external cache use the corresponding host paths. This checks file completeness including the initial observation, blank images, repeated frames and the mean absolute RGB error in 8-bit levels. Compare the aligned error with the errors one frame ahead and behind. RTX frames can vary even with identical scene state.
+
+## How the adapter works
+
+The shared launcher supports Isaac Lab scripts that create their app with `AppLauncher`. Inside the Arena runtime use `tools/realtime/run.sh --lab my_script.py` or `tools/realtime/run.sh --lab -m package.module`. It sets the CPU physics worker count to zero unless provided explicitly and enables the adapter on the first simulation step.
+
+- `--baseline` bypasses the wrapper. To keep the Lab controls while excluding the private CUDA adapter, set `EHSBENCH_PHYSX=stock`. This is also a way to try the control path when the GPU plugin version differs. Retest compatibility with that Lab version.
+- For one CUDA environment, an eligible damped pose controller captures its tensor calculations in a CUDA graph. It checks current tensor identities, reads live poses and Jacobians, and writes the resulting targets every substep. Set `EHSBENCH_CONTROL_GRAPH=0` to disable it. Set `EHSBENCH_WARP_COMMANDS=0` to turn off reusable Warp commands for sensor timestamps and target writes.
+- If explicit reset consumes the last precomputed Arena layout, the adapter prepares the next batch during setup. This moves the layout solve out of the terminal automatic reset. Set `EHSBENCH_PREFILL_LAYOUTS=0` to keep the original scheduling.
+- In camera-enabled headless mode the adapter can stop updates to the unused desktop viewport. Set `EHSBENCH_DISABLE_VIEWPORT=0` to restore them.
+
+### Solver paths
+
+For two floating serial arms with optional terminal branches, the single-partition solver checks joint order, fixed links, parent links, velocity slots and slab order. It handles up to 14 links per arm and 20 batched rigid contact entries across both arms.
+
+For one fixed-base articulation the adapter checks the entire tree, joint types, coupled joints, limits, static contacts and dynamic contact chains. Supported trees have up to 32 links, limited single-axis joints, no self constraints or tendons and a single active solver island. Up to 16 partitions and 32 slabs are supported. The solver accepts up to 256 moving articulation patches and 192 rigid pairs, subject to a combined limit of 512 moving rigid endpoints. Every input must have one predecessor and every chain must terminate in the correct averaging slot. The tree and rigid contact lanes synchronize at each partition. Large static contact chains use a separate ordered pass.
+
+Other layouts can submit recognized repeated position iterations as CUDA graphs. The cache holds up to 512 graphs per solver thread. A new set of functions, launch dimensions, shared memory sizes or argument bytes executes directly first. Subsequent graph replays require an exact match. The graph stores no simulation results. Unknown sequences flush the queued prefix in order. A violation of the assumptions of an already submitted fused batch stops execution.
+
+| Counter | Meaning |
+| --- | --- |
+| `fused` | Steps that used a fused solver |
+| `graph_steps` | Steps accelerated by graph submission without fusion |
+| `graph_iterations` | Position iterations submitted as graphs, including those in steps that also used fusion |
+| `multi_partition_iterations` | Graph iterations containing multiple partition solves |
+| `stock` | Steps using neither solver optimization, including cache warmup |
+| `last_fallback` | Last diagnostic code, including 64 for a sequence mismatch and 512 for a cold graph cache |
 
 ## Use with an EHSBench policy
 
@@ -126,4 +174,4 @@ tools/realtime/docker.sh --build --with-tests
 tools/realtime/docker.sh --test-kernels
 ```
 
-The contact test runs 1,024 pairs through both the pinned PhysX source and the accelerated kernel. It compares every emitted point, normal, separation, triangle index, manifold count and transform. Fixtures include identical depths, coincident points, sparse masks, curved surfaces, partial warps, the 8,192-triangle boundary and larger inputs. The graph test sends order-sensitive CUDA kernels through the real launch interceptor with changing arguments, partition counts and an unexpected launch. Repeat these checks and the fresh-process trajectory comparison when changing the compiler, GPU or adapter.
+The contact test runs 1,024 pairs through both the pinned PhysX source and the accelerated kernel. It compares every emitted point, normal, separation, triangle index, manifold count and transform. Fixtures include identical depths, coincident points, sparse masks, curved surfaces, partial warps, the 8,192-triangle boundary and larger inputs. The projection test compares 24,576 stable radix passes with the SDK. The graph test sends order-sensitive CUDA kernels through the real launch interceptor with changing arguments, partition counts and an unexpected launch. Repeat these checks and the fresh-process trajectory comparison when changing the compiler, GPU or adapter.

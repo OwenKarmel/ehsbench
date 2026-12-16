@@ -87,22 +87,16 @@ the robot. The task is to open the tube and lift up the cap.
 | Most without success | 0.50 | |
 | Success: cap off | 1.00 | replaces the partial credit |
 
-## Headless simulation at 30 Hz
+## Real-time simulation and VR
 
-See [real-time Isaac Sim control](tools/realtime/README.md) for the RTX 5060 launcher and the physics comparison against stock Isaac Sim.
+See the [control and validation guide](tools/realtime/README.md) for the RTX 5060 launcher, the two RTX 5000 Ada configuration, full task benchmarks and exact trajectory comparisons with stock Isaac Sim. Reserve the GPU first. On the shared Ithaca machine use `gpucal list` and `gpucal add`.
 
-## Teleoperating with vr-leader-bench
+The [vr-leader-bench](https://github.com/OwenKarmel/vr-leader-bench) integration connects the two simulated B601-RS arms over ROS 2. The Quest browser can drive each arm, watch the live MrRobo policy or switch tasks. Four camera feeds are available. The stage view follows live simulator poses.
 
-`ehsbench/vr_follower.py` makes EHSBench a [vr-leader-bench](https://github.com/OwenKarmel/vr-leader-bench)
-follower: the Quest's leader (`--robot b601rs`) drives one arm (`--arm left|right`, the other holds home) over ROS 2,
-the task's own success term ends the episode, and the top, wrist and side cameras show on the headset's panel.
+After building the adapter and accepting NVIDIA's terms, start the demo from the repository root. The launcher expects a spectator-enabled vr-leader-bench checkout and a MrRobo checkout with the EHSBench policy.
 
 ```bash
-python3 /usr/local/bin/gpu_check.py --hours 1                      # the GPU is shared
-OMNI_KIT_ACCEPT_EULA=YES VRLB=<vr-leader-bench, ehsbench-link branch> ARENA=<IsaacLab-Arena> \
-    tools/launch_vr.sh lift_tube right 0                           # task, arm, GPU
+OMNI_KIT_ACCEPT_EULA=YES tools/realtime/vr-docker.sh --mode demo --task lift_tube
 ```
 
-The script starts the follower (Arena's Python, pinned to the GPU, log in `logs/vr_follower.log`), then the leader,
-and prints the address to open in the Quest browser. Accepting the Omniverse EULA is yours to do (the variable above).
-Not yet run end to end: the scene has not been driven from a headset.
+For USB access, run `adb reverse tcp:8442 tcp:8442` and visit `http://localhost:8442/` on the headset. The [VR checks](tools/realtime/README.md#test-without-a-headset) use a synthetic client with the actual simulation, ROS and WebSocket transport. A physical Quest still needs a hands-on test.
