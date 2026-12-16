@@ -5,7 +5,9 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 image="${ARENA_IMAGE:-isaaclab_arena:a72262a0f1}"
 cache="${EHSBENCH_HOST_CACHE:-$root/.cache}"
-mkdir -p "$cache"
+# Docker cannot create a nested mount point through a read-only bind.
+# Keep the empty mount point in a fresh checkout even with an external cache.
+mkdir -p "$root/.cache" "$cache"
 cache="$(realpath "$cache")"
 args=(--rm --shm-size=4g --no-healthcheck
     -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache"

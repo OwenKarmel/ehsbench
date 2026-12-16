@@ -7,7 +7,9 @@ image="${ARENA_IMAGE:-isaaclab_arena:a72262a0f1}"
 vrlb="${VRLB:-$HOME/vr-leader-bench}"
 mrrobo="${MRROBO:-$HOME/MrRobo}"
 cache="${EHSBENCH_HOST_CACHE:-$root/.cache}"
-mkdir -p "$cache"
+# Docker cannot create a nested mount point through a read-only bind.
+# Keep the empty mount point in a fresh checkout even with an external cache.
+mkdir -p "$root/.cache" "$cache"
 cache="$(realpath "$cache")"
 if [[ ! -f "$vrlb/vr_leader_bench/vr/stage.py" || ! -f "$mrrobo/mrrobo/embodiments/ehsbench_oracle.py" ]]; then
     echo "Set VRLB and MRROBO to the spectator-enabled vr-leader-bench and MrRobo checkouts." >&2
