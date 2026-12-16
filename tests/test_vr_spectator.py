@@ -212,3 +212,35 @@ def test_controller_lift_through_leader_ik():
     assert np.linalg.norm(path[-1, 1:3] - path[600, 1:3]) < .001
     assert path[-1, 3] - path[600, 3] > .15
     assert drive(21.)["right"]["b"]["stick"]
+
+
+def test_camera_requests_track_real_steps_and_reset_without_repeating_final_pose(backend, monkeypatch):
+    from ehsbench import isaac_scene, vr_cameras, vr_follower
+
+    sequence = []
+    now = 100.
+    worker = SimpleNamespace(device="fake", reset=lambda: None, take=dict, close=lambda: None,
+                             submit=lambda snapshot, **meta: sequence.append(meta["sequence"]))
+    monkeypatch.setattr(vr_follower, "time", SimpleNamespace(perf_counter=lambda: now))
+    monkeypatch.setattr(isaac_scene, "StageExport", FakeStage)
+    monkeypatch.setattr(vr_cameras, "StageCameras", lambda *_: worker)
+    backend.cameras = ("top",)
+    backend.reset(0)
+    backend.frames()
+    backend.frames()
+    assert sequence == [1]
+    now += .6
+    backend.frames()  # one idle preview for late joiners
+    backend.start_demo()
+    for _ in range(3):
+        now += backend.control_dt
+        backend.demo_step()
+        backend.frames()
+        backend.frames()
+    assert sequence == [1, 2, 3, 4, 5]
+    now += 2
+    backend.frames()  # a frozen result should never enter the rate metrics
+    assert sequence[-1] == 5
+    backend.reset(1)
+    backend.frames()
+    assert sequence[-1] == 6

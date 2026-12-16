@@ -61,3 +61,37 @@ def test_camera_options_match_control_rate_and_preserve_explicit_overrides():
         for value in invalid:
             with pytest.raises(SystemExit):
                 check_camera_args(parser, parser.parse_args([option, value]))
+
+
+def test_docker_check_uses_isolated_network_external_cache_and_named_browser_target(tmp_path):
+    """Use a fake docker executable. No images, NVIDIA services or GPU needed."""
+    import os
+    from pathlib import Path
+    import shutil
+    import subprocess
+
+    launchers = tmp_path / "tools/realtime"
+    launchers.mkdir(parents=True)
+    for name in ("vr-docker.sh", "runtime-cache.sh"):
+        shutil.copy(Path(__file__).parents[1] / "tools/realtime" / name, launchers / name)
+    for rel in ("cache/vr-python/.ready", "v/vr_leader_bench/vr/stage.py", "v/vr_leader_bench/ros/video.py",
+                "m/mrrobo/embodiments/ehsbench_oracle.py"):
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    docker = tmp_path / "docker"
+    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    docker.chmod(0o755)
+    env = dict(os.environ, PATH=str(tmp_path) + ":" + os.environ["PATH"], VRLB=str(tmp_path / "v"),
+               MRROBO=str(tmp_path / "m"), EHSBENCH_HOST_CACHE=str(tmp_path / "cache"), OMNI_KIT_ACCEPT_EULA="YES",
+               VR_CONTAINER_NAME="vr-probe")
+    args = ["--check", "lift", "--camera-hz", "24", "--stream-fps", "20", "--jpeg-quality", "82"]
+    command = [str(launchers / "vr-docker.sh"), *args]
+    result = subprocess.run(command, check=True, env=env, capture_output=True, text=True).stdout.splitlines()
+    assert result[result.index("--network") + 1] == "bridge" and "--publish" not in result
+    assert result[result.index("--name") + 1] == "vr-probe"
+    assert (tmp_path / ".cache").is_dir() and f"{tmp_path}/cache:/work/ehsbench/.cache" in result
+    assert result[-len(args):] == args
+    (tmp_path / "v/vr_leader_bench/ros/video.py").unlink()
+    wrong = subprocess.run(command, env=env, capture_output=True, text=True)
+    assert wrong.returncode == 2 and "VRLB" in wrong.stderr and not wrong.stdout

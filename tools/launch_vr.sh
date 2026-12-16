@@ -10,6 +10,10 @@ set -euo pipefail
 task="${1:-lift_tube}"; arm="${2:-both}"; gpu="${3:-0}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VRLB="${VRLB:-$HOME/vr-leader-bench}"; ARENA="${ARENA:-$HOME/IsaacLab-Arena}"
+if [[ ! -f "$VRLB/vr_leader_bench/ros/video.py" ]]; then
+    echo "Set VRLB to the spectator-enabled vr-leader-bench with --stream-fps support." >&2
+    exit 2
+fi
 log="${LOG:-$here/logs/vr_follower.log}"; mkdir -p "$(dirname "$log")"
 source "$VRLB/tools/isaacsim_ros2_env.sh" "$ARENA"
 
