@@ -56,6 +56,11 @@ session while recording headset statistics. Each 30 FPS image can then span thre
 Leave out `hz` to use the headset default or try `&hz=72` if 90 Hz is too demanding. Unsupported
 requests leave the rate unchanged. Check the measured `xrFps` separately from the nominal rate.
 
+With a low-latency 90 Hz session, add `&cadence=1` for more even updates. An early complete set
+can wait for the third refresh after the previous exposure. The wait is at most one refresh and
+applies only if all three images are under 17 ms old and follow their preceding sequence.
+The next image can still replace a waiting image. Use `&cadence=0` for the lowest latency.
+
 Use `http://localhost:8442/?view=cameras&video=1&report=1` to see the actual headset's measurements on the
 leader terminal. Keep moving through several five-second intervals and inspect the JSON lines starting with
 `[vr] video`. They contain scene and input rates, then main, left wrist and right wrist camera metrics.
@@ -73,6 +78,7 @@ The counters cover the reported interval. Percentiles use a rolling history. See
 | `--rtx-tiled` | off | One render product for all full-resolution views. Requires `--renderer isaac-worker` |
 | `--rtx-cuda-pci` | match the numeric Kit index | Select the independent RTX worker's CUDA device by PCI address and check the image buffer's GPU UUID |
 | `&sync=0` in the URL | camera view aligns | Draw independently. The normal layout can defer a partial set one refresh per new matching view, at most twice |
+| `&cadence=1` in the URL | off | Hold very early 30 FPS sets for one refresh when all three panels can update together at 90 Hz |
 
 For a constrained link, try `--jpeg-mbps 10.5` on a 16 Mbit/s downlink. Set this below the measured link
 capacity to leave space for the other traffic and short bursts. The encoder measures the two wrists plus
@@ -209,6 +215,8 @@ four seconds after the first running status. The uplink and separate observer st
 `first_completion_ms` measures time to any completed image and `first_new_exposure_ms` measures time to
 one captured after resumption. Also check `maxOldestVisibleMs` for the worst age of a held frame.
 Use `VR_HEADSET_REPORT=1` in a browser check to include the video overlay and send reports to the host.
+Use `VR_INPUT_HZ=90 VR_VIDEO_CADENCE=1` for the same three-refresh scheduling test as the headset.
+The CPU benchmark accepts `--input-hz 90 --xr --cadence`. The report includes `cadenceWaits`.
 These options affect the test browser. They do not change the camera calibration or production server.
 
 Add `--p95-video-ms 70` to an Isaac `--check` to enable the browser and enforce the latency goal on each
@@ -244,7 +252,9 @@ the headset compositor and scanout require separate hardware validation.
 
 Use `--save-frames NAME` only in a check. After timing it writes `vr-check/NAME.zip` under the host cache with
 the received JPEGs, a per-image `index.csv` and `metrics.json`. With `--browser`, `browser.csv` records age at
-browser receipt, decode, draw submission and WebGL completion for each confirmed image. Join on
+browser receipt, decode, draw submission and WebGL completion for each confirmed image. The
+`refresh` column gives the render callback number of its first draw. Compare successive
+rows on the same panel to count refreshes between updates. Join on
 `panel,stream,sequence` to compare with the separate packet observer. One observer may have joined later
 or dropped different images. Use a new name for every run. No live operator recording is enabled.
 
