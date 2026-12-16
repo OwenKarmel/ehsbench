@@ -76,3 +76,16 @@ def test_placement_seed_precedes_the_environment_subcommand():
     assert _seeded_args(argv, 123) == ["--placement_seed", "123", *argv]
     with pytest.raises(ValueError, match="already specifies"):
         _seeded_args(["--placement_seed=0", *argv], 123)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_shutdown_passes_failure_to_kit_before_it_exits(failed):
+    from types import SimpleNamespace
+    from ehsbench.arena.benchmark_oracle import _shutdown
+
+    calls = []
+    app = SimpleNamespace(close=lambda exit_code=0: calls.append(exit_code))
+    original = app.close
+    _shutdown(lambda robot: robot.close(), app, app, failed)
+    assert calls == [int(failed)]
+    assert app.close is original

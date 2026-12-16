@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from contextlib import ExitStack
 import cProfile
+from functools import partial
 import json
 from pathlib import Path
 import time
@@ -45,6 +46,16 @@ def _seeded_args(argv, seed):
     if any(a.split("=")[0] == "--placement_seed" for a in argv):
         raise ValueError("The task already specifies a placement seed")
     return ["--placement_seed", str(seed), *argv]
+
+
+def _shutdown(close, robot, app, failed):
+    # SimulationApp's fast shutdown exits from close(). Forward the result
+    # there as well as returning it to a conventional Python caller.
+    if failed and app is not None:
+        with patch.object(app, "close", partial(app.close, exit_code=1)):
+            close(robot)
+    else:
+        close(robot)
 
 
 class Monitor:
@@ -148,10 +159,9 @@ class Monitor:
 
     def install(self, hooks):
         from inspect_robots.frames import FrameStore
-        from mrrobo.embodiments.embodiment import ArenaEmbodiment
+        import mrrobo.embodiments.embodiment as api
 
         if self.args.placement_seed is not None:
-            import mrrobo.embodiments.embodiment as api
             argv = api.arena_argv
 
             def seeded(spec):
@@ -159,7 +169,7 @@ class Monitor:
 
             hooks.enter_context(patch.object(api, "arena_argv", seeded))
 
-        original = ArenaEmbodiment
+        original = api.ArenaEmbodiment
         settle = original._settle
 
         def measured_settle(robot, env):
@@ -228,7 +238,7 @@ class Monitor:
                 raise
             finally:
                 self.trace.close()
-                close(robot)
+                _shutdown(close, robot, api._ACTIVE_APP, self.failed)
 
         for name, function in (("_settle", measured_settle), ("reset", measured_reset), ("step", measured_step),
                                ("_read_cameras", measured_read), ("close", measured_close)):
