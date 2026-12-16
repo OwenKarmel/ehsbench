@@ -240,7 +240,7 @@ def make_backend_class():
             if self._worker is not None:
                 self._worker.reset()
             self._state = self.env.reset(seed)
-            self._capture_step, self._last_capture = 0, -1
+            self._capture_step, self._last_frame_step = 0, -1
             self._poses = None
             if self._worker is None and self.cameras:
                 from .vr_cameras import JpegBudget, LatestFrames, RtxCameras, StageCameras, encode
@@ -346,16 +346,19 @@ def make_backend_class():
                 return {}
             frames = self._worker.take()
             now = time.perf_counter()
-            if self._capture_step == self._last_capture:
+            if self._capture_step == self._last_frame_step:
                 # Never turn polling after an episode into extra exposures.
                 # Refresh the idle preview for someone joining before start.
                 if self._capture_step or now < self._next_preview:
                     return frames
                 self._poses = None
+            # Consider each completed step once, even at a lower camera
+            # rate. A skipped pose must not become a new exposure when
+            # the camera deadline passes on a paused result screen.
+            self._last_frame_step = self._capture_step
             deadline = camera_deadline(now, self._next_frame, self.camera_period, self.control_dt)
             if deadline is not None:
                 self._next_frame = deadline
-                self._last_capture = self._capture_step
                 self._next_preview = now + 0.5
                 if self.renderer in {"stage", "isaac-worker"}:
                     snapshot = self.scene_state()["bodies"]

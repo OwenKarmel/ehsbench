@@ -251,3 +251,18 @@ def test_camera_requests_track_real_steps_and_reset_without_repeating_final_pose
     assert backend.camera_window() is None
     backend.frames()
     assert sequence[-1] == 6
+
+    # At 8 Hz the final step can land between exposures. The result
+    # screen must not publish that cached pose when its deadline arrives.
+    backend.camera_period = 1 / 8
+    backend.reset(2)
+    backend.start_demo()
+    for _ in range(3):
+        now += backend.control_dt
+        backend.demo_step()
+        backend.scene_state()
+        backend.frames()
+    assert sequence[-1] == 7
+    now += .2
+    backend.frames()
+    assert sequence[-1] == 7
