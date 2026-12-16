@@ -12,7 +12,7 @@ The renderer consumes the resulting poses and never advances physics.
 
 ## Why the leader stopped at 25 FPS
 
-The first rows use the same real Isaac teleoperation check, both virtual hand controllers at 72 Hz
+The first rows use the same live Isaac teleoperation check, both virtual hand controllers at 72 Hz
 and a WebSocket observer on loopback. Rates span the full observer interval, about 8.2 seconds.
 A small discrepancy between ROS and socket rates comes from independent start and end times.
 
@@ -81,7 +81,14 @@ sources. With each source the slowest screen sustained 29.99 FPS through WebGL c
 | 59.95 | 43.60 → 35.21 ms | 5.01 → 5.07 ms | 46.3 → 53.8 ms |
 | 60.05 | 44.59 → 37.26 ms | 3.12 → 3.97 ms | 49.7 → 45.8 ms |
 
-## Real manipulation with four cameras
+Repeating the original 20 s sweep with this change delivered 600 unique images per panel
+at each of 30 and 60 Hz input. At 30 Hz the worst p95 age was 12.92 ms. At 60 Hz it was
+13.24 ms. A fresh installation of the packaged stack passed the stereo sweep with 12 s per
+rate. All 4,572 browser arrivals reached completion. At 30 Hz the scene ran at 90.00 Hz and
+the slowest panel reached 30.00 FPS with a worst p95 of 25.19 ms. A separate 20 s test
+at 60 FPS without the 30 FPS cap confirmed 59.94 FPS per panel with 28.85 ms worst p95.
+
+## Simulated manipulation with four cameras
 
 These checks ran the seed-zero policy on live observations without ROS. Each independent run made
 its own decisions. The harness compared all 14 joint targets with the reference commands **after**
@@ -175,6 +182,34 @@ The simulation ran at 0.99973× across the six tasks. Startup took 167–231 ms.
 Jitter is the standard deviation of intervals between new draws. The largest gap in bottle opening
 exceeds 70 ms even though the images that reached the page were recent. Use both measurements.
 
+### Repeat with three-refresh scheduling enabled
+
+The final trial with the original row layout used the 90 Hz setup and the default scheduling
+and camera-switch logic described below. The corresponding trial prefix is `sw9`. All six
+manipulations passed with timing and scoring enabled. All 22,302 arrivals in the measured
+browser windows reached a WebGL fence and matched a recorded exposure. No sequence repeated
+or arrived out of order, and the browser recorded no delivery gaps. There were 21,606 distinct
+RGB images across the task and panel pairs. Each task ran from the start through its success
+score. The browser measures the active interval after it sees the running state. FPS counts
+newly confirmed exposure IDs during that interval. The RGB column separates cases where a
+stationary camera continued to see the same image.
+
+| Task | Physics Hz | Scene Hz | Confirmed FPS | Exactly three refreshes | p95 draw ms | p95 completion ms | Longest draw gap ms | Distinct RGB counts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Lift tube | 239.86 | 90.02 | 29.949 | 99.73% | 23.32 | 31.40 | 44.5 | 369 / 369 / 369 |
+| Lift bottle | 239.88 | 89.98 | 29.964 | 99.14% | 26.94 | 35.14 | 44.8 | 580 / 578 / 581 |
+| Place tube | 239.84 | 90.04 | 29.977 | 99.58% | 25.53 | 33.60 | 44.8 | 721 / 322 / 721 |
+| Place bottle | 239.88 | 90.03 | 29.968 | 99.87% | 27.10 | 35.14 | 44.3 | 684 / 628 / 745 |
+| Open bottle | 239.96 | 90.00 | 29.985 | 98.56% | 29.19 | 37.40 | 77.9 | 1,868 / 1,942 / 1,940 |
+| Open tube | 239.98 | 90.00 | 29.991 | 97.42% | 28.05 | 36.21 | 78.1 | 3,063 / 3,063 / 3,063 |
+
+The hands sent input at 89.97–90.02 Hz and state delivery was 49.96–50.01 Hz. Of 22,284
+intervals between new images, 21,933 (98.42%) spanned exactly three refreshes. The three
+visible panels agreed on exposure time across all sampled complete refreshes. The worst
+draw jitter was 2.02 ms. The oldest new image at observed completion was 41.02 ms. Both
+opening tasks still had a gap longer than 70 ms between draws. The run took 251.70 wall
+seconds for 251.63 simulated seconds (0.99973×). This measures the full paced path.
+
 ### Simultaneous viewers
 
 During a separate bottle opening, two additional desktop viewers joined the stereo browser and
@@ -218,8 +253,9 @@ The simulation test now permits one bounded retry before sending input.
 
 At a stable 90 Hz, 30 FPS can put a new texture on every third refresh. If an exposure is
 ready a little early it can instead be shown for two refreshes and the next one for four.
-The default 90 Hz camera view can hold a complete early set for one refresh if it is
-under 17 ms old and follows the preceding exposure. It adds no new queue. Use `&cadence=0`
+On a local connection the default 90 Hz camera view can hold a complete early set for one
+refresh if it is under 17 ms old and follows the preceding exposure. The constrained-link
+tests below cover the second timing rule for serialized links. Neither rule adds a queue. Use `&cadence=0`
 for immediate draw. The 72 and 90 Hz manipulation tables above predate this change.
 
 Two 116 s trials used 38 view switches each, stereo rendering, the overlay and headset reports.
@@ -239,7 +275,8 @@ the last 8 ms at 30 FPS. This comparison uses the ROS stamp and the local receip
 
 The next trial completed all 38 switches without a skipped set at a switch. The page reported
 10,452 arrivals and 10,449 completed views before the measurement ended. Each panel had 3,483
-distinct confirmed RGB images at 30.00 FPS. On each, 3,447 of 3,482 intervals (98.99%) lasted
+distinct confirmed RGB images at 29.99 completed FPS and 30.00 drawn FPS. On each,
+3,447 of 3,482 intervals (98.99%) lasted
 three refreshes. Worst jitter was 1.53 ms and p95 completion was 36.31 ms. The worst draw gap
 was 58.2 ms. Simulated physics ran at 239.998 Hz and input at 89.96 Hz.
 
@@ -259,6 +296,35 @@ rendering by a full refresh over each 36 s run. This check excludes Isaac and RO
 The left wrist showed more consistent spacing in both directions. The cost at p95 was
 1.25 and 4.51 ms respectively.
 
+### Enlarged wrist images
+
+The optional `&layout=wrists` arranges the two wrists below the external view. For a simulated
+1440×1440 eye buffer with a 90° field of view, the projected width of each 4:3 wrist view
+went from 243 to 522 pixels and the external view from 486 to 617. The texture stays at
+640×480. An automated test checked all four corners and 12 colored regions per panel in
+both eyes across top, side and top selections. An independent untimed replay of a single
+recorded lift exposure compared 1,894,936 interior pixels between the two layouts and the
+original JPEGs. The per-channel 95th percentile error was at most 1 on a 0–255 scale.
+These geometry and pixel checks use a fixed virtual pose.
+
+The enlarged layout ran for 116.2 s on loopback with both virtual hands moving. The robot
+took 3,487 commands and 27,896 physics steps at 240.006 Hz. Input and the virtual session
+averaged 89.96 Hz. All 10,458 arrivals reached confirmed completion, split evenly across
+the three views. Each panel had 3,486 distinct RGB images, 30.003 FPS and no missing
+exposures. The external panel switched 38 times. All three views matched at every full
+refresh. Of 10,455 draw intervals, 10,362 (99.11%) lasted three refreshes. The worst
+per-panel p95 was 27.51 ms to draw and 35.71 ms to completion. The oldest newly
+confirmed image was 56.38 ms old. Including the refreshes between updates, the oldest
+visible image was 67.76 ms old. The diagnostic overlay passed the 90 Hz input, scene
+and video checks in all 23 fully running windows covering 113.14 s.
+
+A separate CPU-only trial of `--replay-video` sent the 455 complete sets from the
+recorded lift once, at their original intervals. A loopback client checked the compressed
+bytes of all 1,365 JPEGs after restoring the original timing header. A second playback
+used simulated 90 Hz WebXR, the larger layout and control reporting. In the window after
+the first set it confirmed 454 views per panel. Both trials exclude Isaac, rendering the
+camera textures on the host, encoding and ROS. They do not contribute to live results.
+
 ### Input and visual feedback
 
 A separate probe closed and reopened the grippers 24 times per input rate. A second analysis
@@ -273,12 +339,81 @@ the camera snapshot. All the other latency columns start at the virtual thumbsti
 | 71.94 | 21.4 | 68.7 | 68.9 | 98.3 | 109.1 | 39.2 |
 | 89.92 | 20.0 | 73.6 | 73.7 | 91.8 | 100.0 | 35.8 |
 
+### How much does faster capture help the operator?
+
+A second series sent 24 distinct closure commands at each of five camera rates. Each trial
+used 90 Hz virtual hands, a 2.019 s pulse interval, 640×480 cameras at fixed quality 80
+and the live simulation. This time the pixel check used 500 ms of settled baseline.
+In all 120 cases the first confirmed right wrist image that showed both inner edges moving
+matched the first confirmed exposure after the measured joint moved 0.1 mm. The checks
+did not require the gripper to finish closing.
+
+| Set Hz | Confirmed FPS | Physics Hz | Camera to completion p95 | Motion p95 | Capture p95 | Draw p95 | Completion median | Completion p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 8.00 | 240.009 | 35.9 | 65.7 | 153.9 | 180.7 | 116.7 | 188.8 |
+| 15 | 14.99 | 240.000 | 35.0 | 75.4 | 107.6 | 125.6 | 99.7 | 133.7 |
+| 20 | 20.00 | 240.001 | 27.4 | 74.3 | 95.7 | 114.4 | 78.1 | 122.5 |
+| 24 | 24.00 | 240.008 | 26.6 | 74.8 | 95.1 | 112.6 | 88.6 | 120.5 |
+| 30 | 29.99 | 240.002 | 32.5 | 67.7 | 67.8 | 92.2 | 88.5 | 100.1 |
+
+All times are milliseconds. The camera-to-completion column covers every new view on the
+worst panel. The last five columns start at the right thumbstick command and follow each
+closure through joint motion and the first corresponding wrist image. The rate change
+from 8 to 30 Hz cut p95 time from input to rendered motion by 88.7 ms. Even at 30 Hz
+the input-to-render p95 exceeds 70 ms. The camera-to-render p95 is well below 70 ms.
+Clock phase and a sample size of 24 per rate can change the order of the medians.
+
+### Camera-guided lifts
+
 The **visual** check introduced a 5 mm error into the simulated right hand during the approach.
 Only the red cap in the confirmed wrist texture guided the small corrections above the tube.
 The approach and final lift followed a recorded seed-zero hand trajectory. On an emulated 30 Mbit/s
 link with a 10 ms round trip, the error went from 24.96 to 0.95 pixels and the tube rose 15.24 cm.
 The 90 Hz stereo browser completed all 457 exposures per displayed panel. The same test passed
 on a 16 Mbit/s link with the optional payload target, ending at 0.63 pixels and 15.26 cm.
+
+A local checkout unpacked from the workstation kit used the RTX 5060 adapter and the local
+EGL PCI address. The virtual hand corrected 25.0 pixels of initial error to 0.95 pixels in
+five observations. The tube rose 15.20 cm. All 1,362 arrivals were confirmed, with 1,358
+distinct RGB images. This trial ran at 0.99896×, 29.966 FPS and 35.14 ms p95 completion.
+The workstation adapter and its GPU split still require their own validation.
+
+#### Calibration and sensitivity to hand placement
+
+The native RTX lift provided eleven sets of RGB observations and corresponding poses. The stage
+renderer used the same mounts, origin and C270 projection, including the original 34.691369°
+vertical field of view for a 55° diagonal at 640×480. All 44 pairs were compared at full size.
+High-pass phase correlation estimated less than 0.30 pixel of whole-image translation in every
+view. This test is sensitive to overall displacement. It cannot certify local geometry,
+surface appearance, real lens calibration or motion timing.
+
+The native renderer shaded one side of the red cap more strongly. The original test operator
+missed those pixels, and the largest right wrist centroid difference between renderers was
+10.54 pixels. Sampling red contrast relative to local brightness reduced this difference to
+0.59 pixels across the eleven poses. In Chromium the size gate accepted the same hover pose
+in both renderers. Its measured centers agreed within 0.13 pixel with native images encoded
+at qualities 60 and 80. This changes only the synthetic operator's vision test. The target,
+alignment tolerance, task score and camera parameters are unchanged.
+
+Seven more stage trials displaced the virtual hand by 10 mm. Each used a 90 Hz stereo session,
+the large wrist panels and a 10 ms round trip. Each required three consecutive measurements
+within two pixels before the downward reach, a measured 15 cm rise and the normal success score.
+The first six used a 30 Mbit/s downlink. The last used a 16 Mbit/s downlink and a 10.5 Mbit/s
+payload target. The two offsets in each row are the injected horizontal components in mm.
+
+| Test | Offset | Error before → after, px | Rise cm | Completed FPS | p95 completion ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Original detector | −6, +8 | 51.46 → 1.35 | 15.23 | 29.98 | 55.42 |
+| Original detector | +6, +8 | 44.48 → 0.73 | 15.18 | 29.98 | 57.81 |
+| Original detector | −6, −8 | 41.54 → 0.64 | 15.23 | 29.98 | 60.50 |
+| Original detector | +6, −8 | 50.43 → 1.17 | 15.21 | 29.99 | 56.19 |
+| With shaded pixels | −6, +8 | 51.42 → 1.32 | 15.21 | 29.96 | 58.09 |
+| With shaded pixels | +6, −8 | 50.14 → 1.34 | 15.29 | 29.99 | 55.83 |
+| With shaded pixels, 16 Mbit/s | −6, −8 | 41.20 → 0.71 | 15.14 | 29.96 | 57.76 |
+
+All seven completed the task. All 9,816 arrivals reached a WebGL fence, with 9,784 distinct
+RGB images across these trials and screens. Physics averaged 0.99891× during active operation.
+The last trial offered 8.93 Mbit/s of JPEGs, with 63.46 ms maximum completion age.
 
 ### Sharing the simulation GPU with a virtual headset
 
@@ -319,6 +454,19 @@ Both completed all 3,080 steps. Both accumulated about 0.41 s of wall-clock drif
 For representative local checks put the test browser on the CPU. For headset use let
 the headset draw its own two views.
 
+With the enlarged wrist panels and two 1440×1440 eyes sharing the RTX 5060, a 90 Hz
+camera-guided lift ended at 0.95 pixels error and 15.15 cm rise. It ran at 0.9971×,
+29.87 FPS and 37.30 ms p95 completion. A corresponding 90 Hz opening task completed
+all 3,080 commands at 0.9960×. The browser was active for 99.35 of 103.08 wall seconds.
+All 8,904 incoming views in that window had distinct pixels and reached a fence at
+29.88 FPS, 38.18 ms worst p95 and 39.93 ms maximum completion age.
+
+In a short two-hand teleoperation test at 72 Hz with these same eye dimensions the browser
+completed 729 distinct views at 30.00 FPS per panel. Each new image was drawn either two
+or three refreshes after the previous one. The longest gap was 42.9 ms. The worst panel's
+p95 completion age was 39.50 ms, with 72.04 Hz input and a 240.26 Hz simulation over
+8.19 wall seconds. The exact rate in a short window depends on its endpoints.
+
 ## Constrained links
 
 The browser used a loopback proxy that added 10 ms round-trip time and limited downlink
@@ -346,6 +494,38 @@ quality when comparing image identity.
 A repeat of the constrained wrist-guided lift completed at 29.94 FPS on the slowest panel,
 8.92 Mbit/s JPEG payload, 59.04 ms p95 and 61.78 ms maximum completion age. The final
 alignment error was 0.63 pixels. The tube rose 15.26 cm.
+
+### Spacing updates under load
+
+Four more runs used the enlarged wrists, two moving hands, a 90 Hz stereo session, timing
+reports and 38 external camera switches in the tube-opening scene. Each ran for 116 s
+with 30 Mbit/s downlink and 10 ms round trip. The offered JPEG payload averaged 14.69 Mbit/s.
+The initial local rule rarely engaged over this link. For measured round trips of 3–20 ms,
+the page can now defer an early complete set for one refresh when all three images took
+at least 15 ms to arrive, the set is under 40 ms old, and the first decode finished less
+than 20 ms ago. Newer work takes priority.
+
+| Trial | Timing rule | Completed FPS | Three-refresh intervals | Draw jitter ms | Mean completion ms | p95 completion ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| link9 | Local | 30.004 | 78.22% | 5.16 | 49.56 | 57.77 |
+| smooth9a | Link | 29.982 | 98.47% | 1.71 | 54.14 | 59.98 |
+| smooth9b | Local | 29.989 | 79.71% | 5.10 | 50.26 | 56.95 |
+| smooth9c | Link and matching decode | 29.997 | 98.87% | 1.75 | 53.65 | 58.26 |
+
+The fraction and mean pool all three screens. The FPS, jitter and p95 use the worst panel.
+The added wait cost 3–5 ms on average and made motion more regular. The browser replaced
+two images before drawing in each of the middle two trials. In the last trial physics ran at
+240.001 Hz and all 10,451 confirmed views were distinct. Ten confirmations exceeded 70 ms.
+The oldest new completion was 75.49 ms old. For minimum delay try `&cadence=0`.
+
+The last revision also lets matching JPEGs that are still decoding in the browser join the
+same draw on a constrained link. To compare the two changes together, the tube-opening policy ran twice
+at 16 Mbit/s with a 10.5 Mbit/s target. Measured JPEG payload was 10.15 Mbit/s. All 9,156
+arrivals reached completion in each run. The fraction of refreshes with three matching
+exposures rose from 98.35% to 99.63%. The longest draw gap fell from 78.1 to 66.7 ms,
+worst p95 from 62.96 to 62.42 ms and maximum completion age from 69.34 to 66.73 ms.
+The slowest panel held 30.00 FPS in both runs. The two runs had 9,156 and 9,155 distinct
+RGB images respectively, and both simulations ran at 0.9999×.
 
 ### Pausing video while the hands keep moving
 
@@ -409,3 +589,24 @@ address and rejected a missing second device. An RTX worker run selected the CUD
 by PCI address and verified its buffer UUID. It matched all 390 commands at 0.802× with 23.67
 sets/s and six missed sets. The workstation also needs the Kit graphics index checked against
 the physical adapter in its GPU table.
+
+### Closing the loop with the RTX worker
+
+The independent tiled RTX worker ran three more live virtual-hand lifts on the shared
+RTX 5060. The browser used two software-rendered eyes, the enlarged wrist layout
+and 90 Hz input. The 5 mm offset, cap target, three confirming images, 15 cm lift
+requirement and ordinary score were the same in each run. Input and state remained
+at about 90 and 50 Hz respectively.
+
+| Requested Hz | Completed FPS | Physics Hz | Speed | p95 completion ms | Peak completion ms | Final error px | Rise cm |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 7.95 | 234.97 | 0.9790× | 62.26 | 109.87 | 0.74 | 15.10 |
+| 15 | 14.95 | 221.52 | 0.9230× | 66.36 | 114.35 | 0.95 | 15.32 |
+| 30 | 23.11 | 186.99 | 0.7791× | 65.83 | 121.40 | 1.04 | 15.26 |
+
+Each lift reached the task's success state. The two higher camera settings failed the
+control-rate requirement. At 30 Hz, the ROS feeds ran at 23.18 Hz with four missed exposures
+per camera sequence. All 1,059 browser arrivals completed and had distinct pixels. The
+slowdown was already present at the source. At 8 Hz a held picture was up to 193 ms old
+even though the p95 age for a newly completed picture was under 70 ms. The stage renderer
+delivered substantially fresher motion for this task.

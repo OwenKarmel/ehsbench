@@ -222,9 +222,12 @@ injected into the virtual hand. It pauses above the tube and uses the right wris
 WebGL draws to correct the approach. A red-cap detector compares the centroid with the expected position
 in this specific view. The controller uses the measured pixel displacement for small hand motions near
 that hover. It must bring the error below two pixels in three separate exposures before descending.
-The test discards a trial after five seconds without alignment. It needs the default stage renderer,
-640×480 wrist camera and seed-zero tube. It is a fixture for checking the video feedback loop. It does
-not run during headset operation or change the task policy.
+The test discards a trial after five seconds without alignment. It needs the calibrated 640×480
+right wrist and the seed-zero tube. It checks for red contrast relative to local brightness to
+include the shaded edge of the cap in RTX. The stage renderer is the recommended setting. The
+experimental tiled RTX worker also completed the lift on the development GPU, with lower rates.
+This detector runs only in the virtual operator test. Live headset operation and the task policy
+use their original controls.
 
 To vary the direction and size of the error for this check only, set `VR_VISUAL_BIAS_MM=x,y`.
 For example, try `VR_VISUAL_BIAS_MM=-6,8 tools/realtime/vr-docker.sh --check visual --p95-video-ms 70`.
