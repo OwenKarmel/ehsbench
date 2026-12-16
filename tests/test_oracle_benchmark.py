@@ -67,3 +67,12 @@ def test_oracle_detects_first_difference_across_unequal_runs(tmp_path):
     }
     with pytest.raises(ValueError, match="shape"):
         check_trace({**observed, field: np.zeros((8, 1, 11))}, 8, path)
+
+
+def test_placement_seed_precedes_the_environment_subcommand():
+    from ehsbench.arena.benchmark_oracle import _seeded_args
+
+    argv = ["--num_envs", "1", "task", "--embodiment", "robot"]
+    assert _seeded_args(argv, 123) == ["--placement_seed", "123", *argv]
+    with pytest.raises(ValueError, match="already specifies"):
+        _seeded_args(["--placement_seed=0", *argv], 123)

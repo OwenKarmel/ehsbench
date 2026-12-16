@@ -35,6 +35,18 @@ def check_trace(samples, count, reference):
         return compare(samples, data, compare_prefix=True)
 
 
+def _proxy(env):
+    scene = env.unwrapped.scene
+    return SimpleNamespace(env=env, arms=scene.articulations, scene=scene, _objects=lambda: list(scene.rigid_objects))
+
+
+def _seeded_args(argv, seed):
+    # Arena parses its global options before the environment subcommand.
+    if any(a.split("=")[0] == "--placement_seed" for a in argv):
+        raise ValueError("The task already specifies a placement seed")
+    return ["--placement_seed", str(seed), *argv]
+
+
 class Monitor:
     """Instrument one episode. Leave action selection and frame consumption to the official evaluation."""
 
@@ -47,6 +59,7 @@ class Monitor:
         self.saved = set()
         self.failed = True
         self.begin = time.perf_counter()
+        self.settling = {}
         self.sampling = args.trace or args.reference is not None
 
     def on_reset(self, robot):
@@ -57,15 +70,15 @@ class Monitor:
         self.first = self.sim.get_physics_step_count()
         self.engine = getattr(self.sim, "_ehsbench_accelerator", None)
         self.before = self.engine.counts() if self.engine else None
-        proxy = SimpleNamespace(env=robot._env, arms=base.scene.articulations, scene=base.scene,
-                                _objects=lambda: list(base.scene.rigid_objects))
+        proxy = _proxy(robot._env)
         forces = self.args.trace_forces
         if self.args.reference:
             with np.load(self.args.reference, allow_pickle=False) as fields:
                 forces = forces or has_forces(fields.files)
         self.samples = self.trace.enter_context(physics_trace(proxy, self.sampling, forces=forces))
         phy = base.cfg.sim.physics
-        self.config = dict(task=self.args.task_dir.name, seed=self.args.seed, embodiment=robot.spec.embodiment,
+        self.config = dict(task=self.args.task_dir.name, seed=self.args.seed, placement_seed=self.args.placement_seed,
+                           embodiment=robot.spec.embodiment,
                            cameras={c.name: c.px for c in robot.spec.cameras}, control_hz=robot.spec.control_hz,
                            dt=base.physics_dt, decimation=base.cfg.decimation, render_interval=base.cfg.sim.render_interval,
                            max_position=phy.max_position_iteration_count, max_velocity=phy.max_velocity_iteration_count,
@@ -113,10 +126,15 @@ class Monitor:
             if self.args.trace:
                 np.savez(self.args.out / "trace.npz", **self.samples)
             report["differences"] = check_trace(self.samples, count, self.args.reference)
+            report["differences"].update({f"settling.{k}": v for k, v in self.settling.items()})
             if self.args.reference:
                 recorded = self.args.reference.with_name("benchmark.json")
                 if recorded.is_file():
                     other = json.loads(recorded.read_text())
+                    if other.get("placement_seed") != self.args.placement_seed:
+                        report["differences"]["placement_seed"] = {
+                            "expected": other.get("placement_seed"), "actual": self.args.placement_seed,
+                        }
                     for key in ("task", "seed", "cameras", "joints", "objects", "dt", "decimation",
                                 "max_position", "max_velocity", "partitions", "result"):
                         if report[key] != other[key]:
@@ -132,7 +150,33 @@ class Monitor:
         from inspect_robots.frames import FrameStore
         from mrrobo.embodiments.embodiment import ArenaEmbodiment
 
+        if self.args.placement_seed is not None:
+            import mrrobo.embodiments.embodiment as api
+            argv = api.arena_argv
+
+            def seeded(spec):
+                return _seeded_args(argv(spec), self.args.placement_seed)
+
+            hooks.enter_context(patch.object(api, "arena_argv", seeded))
+
         original = ArenaEmbodiment
+        settle = original._settle
+
+        def measured_settle(robot, env):
+            reference = self.args.reference and self.args.reference.with_name("settling.npz")
+            if reference is not None and not reference.is_file():
+                reference = None
+            if not self.args.trace and not reference:
+                return settle(robot, env)
+            sim = env.unwrapped.sim
+            before = sim.get_physics_step_count()
+            with physics_trace(_proxy(env), True) as samples:
+                result = settle(robot, env)
+            if self.args.trace:
+                np.savez(self.args.out / "settling.npz", **samples)
+            self.settling = check_trace(samples, sim.get_physics_step_count() - before, reference)
+            return result
+
         reset, step, read, close = original.reset, original.step, original._read_cameras, original.close
 
         def measured_reset(robot, *args, **kwargs):
@@ -186,7 +230,7 @@ class Monitor:
                 self.trace.close()
                 close(robot)
 
-        for name, function in (("reset", measured_reset), ("step", measured_step),
+        for name, function in (("_settle", measured_settle), ("reset", measured_reset), ("step", measured_step),
                                ("_read_cameras", measured_read), ("close", measured_close)):
             hooks.enter_context(patch.object(original, name, function))
 
@@ -195,6 +239,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task_dir", type=Path)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--placement-seed", type=int,
+                        help="also seed the initial Arena layout pool, before the official episode reset")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--profile", action="store_true", help="Save a cProfile report for the rollout")
     parser.add_argument("--trace", action="store_true", help="Save all physics samples and control actions")
