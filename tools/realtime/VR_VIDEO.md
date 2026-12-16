@@ -42,7 +42,8 @@ adb reverse tcp:8442 tcp:8442
 tools/realtime/vr-docker.sh --replay-video my-lift 2>&1 | tee replay.log
 ```
 
-Open the printed loopback URL on the headset and enter VR with both controllers tracked.
+Open `http://localhost:8442/timing` on the headset and enter VR with both controllers tracked.
+Use `http://localhost:8442/cameras` to omit diagnostics.
 The empty bench supplies only the controls and the three camera panels. Playback starts on XR entry,
 stops when you leave or reach the end, and uses the recorded camera intervals. Add `--desktop`
 to start when a desktop browser connects. If port 8442 is busy, choose an unused `VR_LOCAL_PORT`
@@ -79,7 +80,8 @@ original 3D spectator during a demo. To see just the camera feeds during both de
 `http://localhost:8442/?view=cameras&demo=cameras&video=1`. The root URL retains the 3D bench. Remove `video=1`
 for normal use without the overlay or timing fences.
 
-For a close view of the fingers try
+For a close view of the fingers open **`http://localhost:8442/cameras`**, or use
+**`http://localhost:8442/timing`** with diagnostics. The latter is a shortcut for
 `http://localhost:8442/?view=cameras&demo=cameras&layout=wrists&hz=90&video=1&report=1`.
 The two wrist images sit under the external image in VR. Each 4:3 wrist view has 2.15 times
 the original width and height. The client displays the same full camera frames. Select
@@ -90,10 +92,12 @@ session while recording headset statistics. Each 30 FPS image can then span thre
 Leave out `hz` to use the headset default or try `&hz=72` if 90 Hz is too demanding. Unsupported
 requests leave the rate unchanged. Check the measured `xrFps` separately from the nominal rate.
 
-In a low-latency 90 Hz session, the camera view smooths early updates by default. A complete set
-can wait for the third refresh after the previous exposure. The wait is at most one refresh and
-applies only if all three images are under 17 ms old and follow their preceding sequence.
-The next image can still replace a waiting image. Use `&cadence=0` for the lowest latency.
+In a 90 Hz session, the camera view smooths early updates by default. A complete set can wait
+for the third refresh after the previous exposure. The wait adds at most one refresh when all
+three images are under 17 ms old and follow their preceding sequence. A slower link with a
+3–20 ms round trip can also use this hold for sets under 40 ms old if all three took at least
+15 ms to arrive. The next image can still replace a waiting image. Use `&cadence=0` on the
+expanded URL for minimum latency. See `docs/VIDEO.md` in the VR bridge for the timing guards.
 
 Use `http://localhost:8442/?view=cameras&video=1&report=1` to see the actual headset's measurements on the
 leader terminal. Keep moving through several five-second intervals and inspect the JSON lines starting with

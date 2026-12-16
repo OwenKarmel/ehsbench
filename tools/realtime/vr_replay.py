@@ -75,7 +75,8 @@ def run(link, archive, *, desktop=False):
     status("ready", 0, "Open the page" if desktop else "Enter VR to start")
     link.start()
     print("Replay only. No live robot or physics. Timing starts when the host reads each set.")
-    print(link.addresses[0] + "?view=cameras&demo=cameras&layout=wrists&hz=90&video=1&report=1", flush=True)
+    print("Open " + link.addresses[0] + "timing for playback with timing reports.")
+    print("Open " + link.addresses[0] + "cameras for playback without diagnostics.", flush=True)
     while not watching():
         link.publish_state(scene.pack_state(data, []))
         time.sleep(.05)
