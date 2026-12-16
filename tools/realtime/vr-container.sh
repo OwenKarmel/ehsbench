@@ -46,7 +46,7 @@ if [[ ${1:-} == --check ]]; then
     fi
 fi
 usage() {
-    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift|visual|latency] [--browser] [--cycles N] [--save-frames NAME]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--rtx-tiled] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N] [--jpeg-mbps M]" >&2
+    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift|visual|latency] [--browser] [--p95-video-ms MS] [--cycles N] [--save-frames NAME]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--rtx-tiled] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N] [--jpeg-mbps M]" >&2
     exit 2
 }
 # Split leader and sensor options. All other live options go to the follower.
@@ -57,6 +57,11 @@ task=lift_tube
 while (($#)); do
     case "$1" in
         --browser) [[ -n $test_mode ]] || usage; browser=1; shift ;;
+        --p95-video-ms)
+            [[ -n $test_mode && ${2:-} =~ ^[0-9]+([.][0-9]+)?$ ]] || usage
+            browser=1
+            probe_env+=("VR_CHECK_P95_MS=$2")
+            shift 2 ;;
         --cycles)
             [[ $test_mode == teleop && ${2:-} =~ ^([1-9]|1[0-9]|20)$ ]] || usage
             probe_env+=("VR_CHECK_CYCLES=$2")

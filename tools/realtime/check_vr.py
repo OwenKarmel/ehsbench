@@ -28,7 +28,7 @@ from ehsbench.arena.timing import (
 from vr_leader_bench.fake_headset import FakeHeadset, controller, fetch
 from vr_leader_bench.ros import common
 from vr_leader_bench.vr.scene import MESSAGE_STATE, MESSAGE_VIDEO, unpack_state
-from vr_leader_bench.vr.video import frame_metrics, read_stamp
+from vr_leader_bench.vr.video import check_browser_video, frame_metrics, read_stamp
 
 
 def check(condition, message):
@@ -200,6 +200,10 @@ def main(check_mode, camera_hz=30.):
     task = os.environ.get("VR_CHECK_TASK", "lift_tube")
     target = min(camera_hz, float(os.environ.get("STREAM_FPS", "30")))
     check(target > 0, "A VR delivery check requires cameras")
+    budget = None
+    if "VR_CHECK_P95_MS" in os.environ:
+        budget = float(os.environ["VR_CHECK_P95_MS"])
+        check(0 < budget < math.inf, "Choose a positive finite --p95-video-ms")
     url = "https://127.0.0.1:" + os.environ["VR_PORT"]
     rclpy.init()
     node = rclpy.create_node("ehsbench_simulation_check")
@@ -379,6 +383,8 @@ def main(check_mode, camera_hz=30.):
         physics_hz = step_hz * source["physics_steps"] / source["steps"]
         report.update(physics_steps=source["physics_steps"], physics_dt=source["physics_dt"],
                       physics_hz=physics_hz, active_realtime_factor=physics_hz * source["physics_dt"])
+    if budget is not None:
+        report["p95_video_limit_ms"] = budget
     print("EHSBench VR check", json.dumps(report, sort_keys=True), flush=True)
     if label := os.environ.get("VR_SAVE_FRAMES"):
         from vr_record import save_frames
@@ -401,10 +407,7 @@ def main(check_mode, camera_hz=30.):
         check(browser_report["task"] == client.task and browser_report["state"] == "result",
               "Browser ended on a different task or before the result")
         check(browser_report["xrFps"] >= .95 * client.rate, "Browser scene fell behind")
-        check(all((p["activeDrawnFps"] or 0) >= .95 * target and not (p["errors"] or p["duplicates"] or p["outOfOrder"])
-                  and p["p95CaptureToDrawMs"] is not None and p["p95CaptureToFenceMs"] is not None
-                  for p in browser_report["panels"]),
-              "Browser dropped too many frames, drew stale images, or could not measure frame age")
+        check_browser_video(browser_report, target, p95_ms=budget, same_host=True)
     if mode == "demo":
         check("DEMO: TASK COMPLETE" in report["result"], "The simulated robot did not complete its task")
         if task.startswith("lift_"):

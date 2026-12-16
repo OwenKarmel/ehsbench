@@ -18,7 +18,7 @@ export MRROBO="$HOME/MrRobo-realtime"
 tools/realtime/vr-docker.sh --video-bench --seconds 12 --input-hz 90 --jpeg-quality 80 --check
 tools/realtime/vr-docker.sh --prepare-browser
 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --video-bench \
-    --xr --input-hz 90 --eye-size 384 --seconds 12 --jpeg-quality 80 --check
+    --xr --input-hz 90 --eye-size 384 --seconds 12 --jpeg-quality 80 --check --p95-video-ms 70
 ```
 
 The synthetic benchmark sends four changing video feeds at 8, 15, 20, 24, 30 and 60 Hz through real ROS, the
@@ -125,7 +125,7 @@ drive the controls through simulated WebSocket clients. The browser variant also
 tools/realtime/vr-docker.sh --check teleop
 tools/realtime/vr-docker.sh --check lift
 VR_INPUT_HZ=72 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check lift --browser --save-frames lift1
-VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check teleop --browser
+VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check teleop --browser --p95-video-ms 70
 VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check teleop --browser --cycles 10 --task open_tube
 VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check visual --save-frames alignment1
 VR_INPUT_HZ=90 VR_BROWSER_GPU=1 VR_EYE_SIZE=1440 tools/realtime/vr-docker.sh --check teleop --browser
@@ -189,6 +189,12 @@ headset. It has no effect on the CPU-only `--video-bench` command or a live head
 Try `VR_SYNC_PANELS=0` to compare independent display, or `VR_RTT_MS` and `VR_DOWN_MBPS` to emulate a link.
 Use `VR_HEADSET_REPORT=1` in a browser check to include the video overlay and send reports to the host.
 These options affect the test browser. They do not change the camera calibration or production server.
+
+Add `--p95-video-ms 70` to an Isaac `--check` to enable the browser and enforce the latency goal on each
+screen. This requires measured WebGL completions at 95% or more of the lower of the requested camera
+and streaming rates, and a p95 capture-to-completion time of at most 70 ms. The Isaac check uses the
+local browser time origin. The synthetic `--video-bench` check uses the page's round-trip clock estimate.
+Leave this option out to measure slower links and experimental renderers without a latency limit.
 
 Read the JSON line beginning with `EHSBench VR check`. Keep these measurements separate.
 
