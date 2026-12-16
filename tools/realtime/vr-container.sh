@@ -26,16 +26,21 @@ if [[ ${1:-} == --check ]]; then
     fi
 fi
 usage() {
-    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift] [--browser]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N]" >&2
+    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift] [--browser] [--save-frames NAME]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N]" >&2
     exit 2
 }
 # Split leader and sensor options. All other live options go to the follower.
 options=()
 browser=0
+frames=
 task=lift_tube
 while (($#)); do
     case "$1" in
         --browser) [[ -n $test_mode ]] || usage; browser=1; shift ;;
+        --save-frames)
+            [[ -n $test_mode && ${2:-} =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || usage
+            frames=$2
+            shift 2 ;;
         --camera-hz|--stream-fps|--jpeg-quality|--renderer|--render-device|--task)
             [[ $# -ge 2 ]] || usage
             case "$1" in
@@ -73,6 +78,13 @@ if [[ -n $test_mode ]]; then
     # Browser checks are optional and run on this container's loopback.
     # Keep these libraries out of the live leader and the Kit interpreter.
     probe_env=()
+    if [[ -n $frames ]]; then
+        if [[ -e ".cache/vr-check/$frames.zip" ]]; then
+            echo "Choose a new name for --save-frames. $frames.zip already exists." >&2
+            exit 2
+        fi
+        probe_env+=("VR_SAVE_FRAMES=$frames")
+    fi
     if [[ $browser == 1 ]]; then
         cache="$root/.cache/vr-browser"
         probe_env+=(VR_CHECK_BROWSER=1)

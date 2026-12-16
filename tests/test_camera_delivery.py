@@ -143,3 +143,29 @@ def test_active_camera_window_is_independent_of_drops_and_terminal_hold():
     assert active_camera_span(5, 23000, source) == 5
     with pytest.raises(ValueError):
         active_camera_span(1, 30000, source)
+
+
+def test_frame_archive_preserves_exact_received_bytes_and_cannot_replace_a_file(tmp_path):
+    import csv
+    import json
+    from types import SimpleNamespace
+    import zipfile
+
+    from tools.realtime.vr_record import save_frames
+
+    def stamp(data):
+        return SimpleNamespace(stream=data[0], sequence=98, delivery=4, captured_ns=11111, ready_ns=22222,
+                               received_ns=33333, forwarded_ns=44444)
+
+    panels = {1: [(0., 55555, b"JPEG")], 0: [(0., 55556, b"EXIF")]}
+    args = panels, {"left_wrist": [(22222, (ord("J"), 98))]}, {"task": "lift_tube"}, stamp
+    path = save_frames(tmp_path, "test-1", *args)
+    with zipfile.ZipFile(path) as archive:
+        rows = list(csv.DictReader(archive.read("index.csv").decode().splitlines()))
+        assert [archive.read(r["path"]) for r in rows] == [b"EXIF", b"JPEG"]
+        assert rows[1]["camera"] == "left_wrist" and rows[1]["client_received_ns"] == "55555"
+        assert json.loads(archive.read("metrics.json")) == {"task": "lift_tube"}
+    with pytest.raises(FileExistsError):
+        save_frames(tmp_path, "test-1", *args)
+    with pytest.raises(ValueError):
+        save_frames(tmp_path, "../other", *args)

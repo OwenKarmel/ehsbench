@@ -306,6 +306,11 @@ def main(check_mode, camera_hz=30.):
                   controller_hz=input_hz, browser=browser_report,
                   triangles=mesh["triangles"], result=client.status["message"])
     print("EHSBench VR check", json.dumps(report, sort_keys=True), flush=True)
+    if label := os.environ.get("VR_SAVE_FRAMES"):
+        from vr_record import save_frames
+
+        output = save_frames(".cache/vr-check", label, client.panels, cameras, report, read_stamp)
+        print(f"Saved original WebSocket camera frames to {output}", flush=True)
     check(min(joint_hz, step_hz) > 29.0, "Follower did not sustain the paced 30 Hz control rate")
     check(report["state_hz"] > 45, "Fewer than 45 state packets per second")
     check(report["controller_hz"] >= 0.95 * client.rate, "Simulated controller input fell behind")
@@ -317,8 +322,10 @@ def main(check_mode, camera_hz=30.):
     if browser_report:
         check(browser_report["task"] == client.task and browser_report["state"] == "result",
               "Browser ended on a different task or before the result")
+        check(browser_report["xrFps"] >= .95 * client.rate, "Browser scene fell behind")
         check(all((p["activeDrawnFps"] or 0) >= .95 * target and not (p["errors"] or p["duplicates"] or p["outOfOrder"])
-                  and p["p95CaptureToDrawMs"] is not None for p in browser_report["panels"]),
+                  and p["p95CaptureToDrawMs"] is not None and p["p95CaptureToFenceMs"] is not None
+                  for p in browser_report["panels"]),
               "Browser dropped too many frames, drew stale images, or could not measure frame age")
     if mode == "demo":
         check("DEMO: TASK COMPLETE" in report["result"], "The simulated robot did not complete its task")
