@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -109,6 +110,15 @@ def rack_spec() -> dict:
 def rack_wells_local() -> np.ndarray:
     """The 25 well centres (x, y) in the rack frame, row-major as the pickup task lists them (row 0 was nearest its
     robot). The pickup task's rack is turned -90 degrees about z; its slot positions are world positions."""
+    stat = PICKUP_TASK.stat()
+    return _local_wells((PICKUP_TASK, stat.st_ino, stat.st_mtime_ns, stat.st_size)).copy()
+
+
+@lru_cache(maxsize=1)
+def _local_wells(_asset_version):
+    # Success checks, planning and observation read these static points on
+    # every tick. Cache only the rack-frame geometry. The rack in the scene
+    # can move, and each caller still gets a distinct writable array.
     rack = rack_spec()
     w, x, y, z = rack["quat_wxyz"]
     yaw = 2 * math.atan2(z, w)

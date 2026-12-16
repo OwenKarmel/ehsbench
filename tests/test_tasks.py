@@ -179,3 +179,23 @@ def test_open_success_and_cap_relative(task):
     assert rise == pytest.approx(0.004) and radial == pytest.approx(0.0, abs=1e-9) and yaw == pytest.approx(1.0)
     assert not success(state, layout, spec)
     assert success(_state(spec, layout, cap_rise=CAP_OFF_RISE + 0.001), layout, spec)
+
+
+def test_rack_wells_cache_is_local_and_refreshes_on_edit(tmp_path, monkeypatch):
+    import json
+
+    expected = geo.rack_wells_local()
+    task = tmp_path / "rack.json"
+    data = geo.rack_spec()
+    task.write_text(json.dumps({"rack": data}))
+    monkeypatch.setattr(geo, "PICKUP_TASK", task)
+    local = geo.rack_wells_local()
+    np.testing.assert_array_equal(local, expected)
+    local[:] = np.nan
+    np.testing.assert_array_equal(geo.rack_wells_local(), expected)
+    origin = np.array([.08, -.12])
+    np.testing.assert_array_equal(geo.rack_wells(origin, .3), geo.to_table(expected, origin, .3))
+    data["slots"]["positions"][0][0][0] += .05
+    task.write_text(json.dumps({"rack": data}, indent=2))
+    assert not np.array_equal(geo.rack_wells_local()[0], expected[0])
+    np.testing.assert_array_equal(geo.rack_wells_local()[1:], expected[1:])
