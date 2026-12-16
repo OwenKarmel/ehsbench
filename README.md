@@ -141,3 +141,27 @@ the image only when the entry points change. In an environment:
 Physics (240 Hz PhysX under 30 Hz control), the lights and the rig are in `ehsbench/arena/tasks/ehsbench_defaults.yaml`.
 `EHSBenchEnv` (`ehsbench/arena/env.py`) builds the same YAML for code that wants `SceneState`s and images; the VR
 follower uses it.
+
+### Optional Isaac integrations
+
+The default follower uses stock Isaac Lab and Pillow. Both optional packages are maintained separately
+and currently require local checkouts. Install only the packages you need into the Arena environment.
+
+```bash
+python -m pip install -e ../isaac-camera-streams
+python -m pip install -e ../isaac-sim-accelerator
+python -m isaac_sim_accelerator.build --arch sm_120
+```
+
+The follower uses the shared JPEG encoder when installed. Camera selection and capture stay with EHSBench.
+For acceleration, use the package's pinned Isaac Sim GPU plugin and select the build for your GPU
+(`sm_120` or `sm_89`). Set `ISAACLAB_PATH` to the Isaac Lab checkout. Make sure its Python environment
+can import EHSBench and the accelerator. After reserving the GPU, opt in for one process with either command.
+
+```bash
+EHSBENCH_PHYSX=accelerated tools/launch_vr.sh lift_tube right 0
+python -m isaac_sim_accelerator --lab -m ehsbench.arena.run --task lift_tube --seeds 0
+```
+
+The launcher leaves installed Isaac Sim libraries unchanged. Omit `EHSBENCH_PHYSX` or set it to `stock`
+for the original follower launch path.
