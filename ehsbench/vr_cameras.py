@@ -25,6 +25,48 @@ def encode(images, quality):
     return frames
 
 
+class CameraEncoder:
+    """Encode one set synchronously within an independent rendering process.
+
+    Two CPU workers compress tiles concurrently. The caller can reuse its
+    readback buffer as soon as this returns. No sets are queued here.
+    """
+
+    def __init__(self, quality):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.quality = quality
+        self._pool = None
+        try:
+            import cv2
+        except ImportError:
+            return  # standalone Arena without the optional VR wheels
+        self._cv = cv2
+        cv2.setNumThreads(1)  # only in the dedicated graphics process
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="jpeg")
+
+    def _one(self, image, bgra):
+        cv = self._cv
+        if not bgra:
+            image = cv.cvtColor(image, cv.COLOR_RGBA2BGR)
+        ok, data = cv.imencode(".jpg", image, [cv.IMWRITE_JPEG_QUALITY, self.quality])
+        if not ok:
+            raise RuntimeError("JPEG encoding failed")
+        return data.tobytes()
+
+    def __call__(self, images, *, bgra=False):
+        if self._pool is None:
+            rgb = {name: array[..., 2::-1] if bgra else array[..., :3] for name, array in images.items()}
+            return encode(rgb, self.quality)
+        pending = {name: self._pool.submit(self._one, image, bgra) for name, image in images.items()}
+        return {name: job.result() for name, job in pending.items()}
+
+    def close(self):
+        if self._pool is not None:
+            self._pool.shutdown()
+            self._pool = None
+
+
 class LatestFrames:
     """One render in flight, one replaceable request and one optional poll result.
 
@@ -143,7 +185,8 @@ def _environment():
     # A renderer must never inherit the physics process's CUDA launch hooks.
     env.pop("EHSBENCH_REALTIME", None)
     env.pop("LD_PRELOAD", None)
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    root = Path(__file__).resolve().parents[1]
+    env["PYTHONPATH"] = os.pathsep.join((str(root), str(root / ".cache/vr-python")))
     env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
     return env
 

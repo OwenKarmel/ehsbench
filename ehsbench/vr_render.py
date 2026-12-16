@@ -7,7 +7,6 @@ update supplies the poses for all four views and one shared shadow map.
 from __future__ import annotations
 
 import ctypes
-import io
 import math
 
 import numpy as np
@@ -189,10 +188,13 @@ class StageRenderer:
             raise ValueError("The stage renderer supports at most 63 moving bodies")
         self.bodies = list(bodies)
         self.names, self.wrist, self.origin = tuple(names), wrist, origin
-        self.quality = quality
+        from .vr_cameras import CameraEncoder
+
+        self.encoder = CameraEncoder(quality)
         self.width, self.height = rig.C270_RESOLUTION
         self.columns = min(len(names), 2)
         self.size = (self.width * self.columns, self.height * math.ceil(len(names) / self.columns))
+        self._pixels = np.empty((self.size[1], self.size[0], 4), dtype=np.uint8)
         self.context = GLContext(*self.size)
         self.context.make_current()
         self.gl = gl
@@ -296,8 +298,6 @@ class StageRenderer:
         check()
 
     def draw(self, poses):
-        from PIL import Image
-
         gl = self.gl
         loc = self.uniform
         matrices = transforms([[0, 0, 0, 1, 0, 0, 0], *(poses[name] for name in self.bodies)])
@@ -341,14 +341,13 @@ class StageRenderer:
         gl.glBindFramebuffer(gl.GL_DRAW_FRAMEBUFFER, self.resolved)
         gl.glBlitFramebuffer(0, 0, *self.size, 0, 0, *self.size, gl.GL_COLOR_BUFFER_BIT, gl.GL_NEAREST)
         gl.glBindFramebuffer(gl.GL_READ_FRAMEBUFFER, self.resolved)
-        pixels = gl.glReadPixels(0, 0, *self.size, gl.GL_RGB, gl.GL_UNSIGNED_BYTE)
-        atlas = Image.frombytes("RGB", self.size, pixels, "raw", "RGB", 0, -1)
-        frames = {}
-        for name, rect in tiles.items():
-            buffer = io.BytesIO()
-            atlas.crop(rect).save(buffer, format="JPEG", quality=self.quality)
-            frames[name] = buffer.getvalue()
-        return frames
+        # Read into one persistent buffer. OpenGL rows start at the
+        # bottom. Flip the view, then encode the original camera rectangles.
+        gl.glReadPixels(0, 0, *self.size, gl.GL_BGRA, gl.GL_UNSIGNED_BYTE, self._pixels)
+        atlas = self._pixels[::-1]
+        images = {name: atlas[y:bottom, x:right] for name, (x, y, right, bottom) in tiles.items()}
+        return self.encoder(images, bgra=True)
 
     def close(self):
+        self.encoder.close()
         self.context.free()

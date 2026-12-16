@@ -40,6 +40,7 @@ class View:
         from pxr import Gf, UsdGeom
 
         from ehsbench import rig
+        from ehsbench.vr_cameras import CameraEncoder
 
         context = omni.usd.get_context()
         if not context.open_stage(file):
@@ -52,7 +53,7 @@ class View:
         self.wrist = wrist
         self.origin = origin
         self.names = names
-        self.quality = quality
+        self.encoder = CameraEncoder(quality)
         self.bodies = {}
         self.cameras = {}
         self.products = {}
@@ -105,18 +106,18 @@ class View:
     def capture(self, poses):
         import omni.replicator.core as rep
         from ehsbench import rig
-        from ehsbench.vr_cameras import encode
 
         self.set_poses(poses)
         # Wait for the current poses. A bare app update can read a previous
         # frame. Read each CUDA annotator before advancing Kit again.
         rep.orchestrator.step(rt_subframes=1, delta_time=0., wait_for_render=True)
         width, height = rig.C270_RESOLUTION
-        images = {key: a.get_data().numpy().reshape(height, width, 4)[:, :, :3]
+        images = {key: a.get_data().numpy().reshape(height, width, 4)
                   for key, (_, a) in self.products.items()}
-        return encode(images, self.quality)
+        return self.encoder(images)
 
     def close(self):
+        self.encoder.close()
         for product, annotator in self.products.values():
             annotator.detach(product)
             product.destroy()
