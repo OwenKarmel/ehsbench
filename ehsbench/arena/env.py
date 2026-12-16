@@ -20,6 +20,7 @@ time limit; after that, call reset before stepping again.
 from __future__ import annotations
 
 import os
+import weakref
 from dataclasses import dataclass
 
 import numpy as np
@@ -194,12 +195,19 @@ class EHSBenchEnv:
             env_cfg.viewer.lookat = (0.30, 0.0, 0.05)
             return env_cfg
 
+        # Gym retains registered task configurations even after closing their
+        # scenes. A strong reference here keeps that task's GPU views alive.
+        owner = weakref.ref(self)
+
         def success_term(env):
             import torch
 
-            state = self._read_state()
-            self._pre_reset_state = state
-            return torch.tensor([success(state, self.layout, self.spec)], dtype=torch.bool, device=env.device)
+            bench = owner()
+            if bench is None:
+                raise RuntimeError("EHSBench scene has already been released")
+            state = bench._read_state()
+            bench._pre_reset_state = state
+            return torch.tensor([success(state, bench.layout, bench.spec)], dtype=torch.bool, device=env.device)
 
         task = EHSBenchTask(self.spec.id, task_scene_cfg, success_term, self.spec.episode_length_s + SETTLE_S,
                             self.spec.instruction)

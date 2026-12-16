@@ -134,12 +134,23 @@ def make_backend_class():
 
             app = None
             if self.env is not None:
+                import gc
+
                 self._close_cameras()
+                self.policy = self._stage = self._state = None
                 app = self.env.app
                 if getattr(self.env, "realtime", None) is not None:
                     self.env.realtime.close()   # the real-time PhysX path is set up again for the new scene
                 self.env.env.close()   # the Arena env only; EHSBenchEnv.close would also close the app
                 self.env = None
+                # Collect task-local cycles before allocating the new PhysX
+                # scene and its contact tensors, never during a control tick.
+                gc.collect()
+                torch = sys.modules.get("torch")
+                if torch is not None and torch.cuda.is_initialized():
+                    torch.cuda.empty_cache()
+                    free, _ = torch.cuda.mem_get_info()
+                    print(f"[ehsbench] GPU free before task {task}: {free / 2**20:.0f} MiB", flush=True)
             self.spec = TASKS[task]
             self.task = task
             native = bool(self.cameras) and self.renderer == "isaac"
@@ -378,7 +389,8 @@ def make_backend_class():
 
         def close(self) -> None:
             self._close_cameras()
-            self.env.close()
+            if self.env is not None:
+                self.env.close()
 
     return _Backend
 

@@ -185,6 +185,33 @@ with the physics timeline stopped. Kit waits for the current render before readi
 The camera prims, intrinsics and view resolution stay the same. Lighting, antialiasing and translucent
 materials can differ from the native live scene. Profile each option on the workstation.
 
+### Connect through an SSH laptop with the Quest on USB
+
+Run the simulator on the GPU machine with the default loopback bindings. Use
+`--mode demo` for a live scripted run. On the laptop, authorize USB debugging on
+the Quest. Replace `user@gpu-host` with your usual SSH destination, then run both
+commands on the laptop.
+
+```sh
+adb -d reverse tcp:8442 tcp:8442
+ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:8442:127.0.0.1:8442 user@gpu-host
+```
+
+Keep SSH open. Visit `http://localhost:8442/cameras` in the Quest browser and
+select **Enter VR**. The same URL on the laptop previews the feeds. The SSH
+forward carries both the page and its WebSocket. The USB mapping connects the
+headset to that laptop port. If the laptop page works and the Quest cannot
+connect, check `adb -d reverse --list` and the headset's USB authorization.
+
+Point a controller at **MENU** low on the left and pull the trigger. Choose lift,
+pick and place, or open for either the tube or the bottle. Loading a new task
+rebuilds the scene and pauses video for several seconds. **Next demo** changes
+the layout of the current task. **Teleoperate** hands control to the operator.
+
+When finished, exit VR and close the SSH tunnel with Ctrl+C. Remove the USB
+mapping you created with `adb -d reverse --remove tcp:8442`. Closing the tunnel
+leaves the remote simulation running.
+
 ## Verify the real simulation without a physical headset
 
 The following commands use an isolated simulation container with no published ports. The first two checks

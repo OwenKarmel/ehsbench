@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+import weakref
 from types import SimpleNamespace
 
 import numpy as np
@@ -142,6 +143,24 @@ def test_switching_task_rebuilds_the_scene_in_the_same_app(backend):
     assert backend.task == "open_bottle" and backend.policy is None   # a new policy for the new env
     assert backend.time_limit == TASKS["open_bottle"].episode_length_s
     assert [task for task, _ in backend.tasks] == list(TASKS)
+
+
+def test_task_switch_releases_the_old_environment_before_allocating_the_next(backend, monkeypatch):
+    backend.reset(0)
+    backend.start_demo()
+    # The policy and exported stage reference the same environment. FakeEnv
+    # also has a cycle through its close callback, like the real Arena scene.
+    previous = weakref.ref(backend.env)
+    backend._stage = SimpleNamespace(environment=backend.env)
+    FakeEnv.built.clear()
+
+    def build_next(*args, **kwargs):
+        assert previous() is None
+        return FakeEnv(*args, **kwargs)
+
+    monkeypatch.setattr(arena_env, "EHSBenchEnv", build_next)
+    backend.select_task("pick_place_bottle")
+    assert backend.task == "pick_place_bottle"
 
 
 class FakeStage:
