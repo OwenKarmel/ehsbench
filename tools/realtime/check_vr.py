@@ -37,6 +37,10 @@ def check(condition, message):
 
 
 class Client(FakeHeadset):
+    # This checker uses a private loopback socket. Recover a stalled TLS
+    # handshake within the ten-second connection window, before sending input.
+    handshake_timeouts = (3., 5.)
+
     def __init__(self, url, mode, task, switch=False, gesture=None, browser=False, cycles=1):
         # In browser teleop the protocol client only watches. Only the real
         # application running inside Chromium will send controller messages.
