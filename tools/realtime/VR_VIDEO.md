@@ -92,6 +92,10 @@ For a real headset trial save the leader output, for example with
 `&report=1` option. In a second terminal run `python3 "$VRLB/tools/headset_report.py" session.log`.
 Look for rows with 100% running time and check the slowest panel's confirmed rate and the worst
 camera's p95 completion time. Add `--csv` to see each panel's camera, ROS, leader, link and decode costs.
+Where the headset supplies a [WebXR display prediction](https://www.w3.org/TR/webxr/#dom-xrframe-predicteddisplaytime),
+the reader reports **predicted** separately from **done**. This estimates when the headset expects
+to present the new image. Check `predictionSamples` and `pastPrediction` in the CSV. A late submission
+may miss the expected display time. The virtual session has no display prediction and reports a dash.
 
 The stage renderer uses rasterized lighting. Use `--renderer isaac` for the live scene's native RTX cameras.
 The experimental `--renderer isaac-worker` uses another Kit process, a flattened stage and current body poses.
