@@ -74,7 +74,9 @@ struct Kernels {
     CUmodule mesh = nullptr, solver = nullptr, midphase = nullptr;
     CUfunction listTriangles = nullptr, testTriangles = nullptr, countTriangles = nullptr,
                emitTriangles = nullptr, orderTriangles = nullptr, correlatePairs = nullptr;
+    CUfunction tree = nullptr, walls = nullptr, review = nullptr;
     CUfunction stages[7]{}, inspect = nullptr, solve = nullptr;
+    CUdeviceptr treeStorage = 0;
     CUdeviceptr workspace = 0, plan = 0, topology = 0;
     CUdeviceptr convexWork = 0, overlap = 0, transforms = 0;
     CUfunction capture = nullptr;
@@ -101,6 +103,11 @@ struct Kernels {
         CHECK(cuModuleGetFunction(&capture, mesh, "capturePair"));
         CHECK(cuModuleGetFunction(&inspect, solver, "inspect"));
         CHECK(cuModuleGetFunction(&solve, solver, "solve"));
+        CHECK(cuModuleGetFunction(&review, solver, "inspectTree"));
+        CHECK(cuModuleGetFunction(&tree, solver, "solveTree"));
+        CHECK(cuModuleGetFunction(&walls, solver, "solveWalls"));
+        CHECK(cuFuncSetAttribute(tree, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 100352));
+        CHECK(cuFuncSetAttribute(walls, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 100352));
         CHECK(cuFuncSetAttribute(solve, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 100352));
         CHECK(cuStreamCreate(&aux, CU_STREAM_NON_BLOCKING));
         CHECK(cuEventCreate(&ready, CU_EVENT_DISABLE_TIMING));
@@ -110,6 +117,7 @@ struct Kernels {
         CHECK(cuMemAlloc(&convexWork, 16 << 20));
         CHECK(cuMemAlloc(&workspace, 16 << 20));
         CHECK(cuMemAlloc(&plan, 4096));
+        CHECK(cuMemAlloc(&treeStorage, 512 << 10));
         CHECK(cuMemAlloc(&topology, 4 << 20));
         return CUDA_SUCCESS;
     }
@@ -182,6 +190,7 @@ struct Kernels {
     }
 };
 
+Kernels kernels;
 #include "partitions.hpp"
 
 struct Sequence {
@@ -266,7 +275,6 @@ struct Sequence {
 };
 
 thread_local Sequence seq;
-Kernels kernels;
 
 CUresult dispatch(Launch launch, CUfunction f, unsigned gx, unsigned gy, unsigned gz, unsigned bx,
                   unsigned by, unsigned bz, unsigned sm, CUstream st, void** args, void** extra) {

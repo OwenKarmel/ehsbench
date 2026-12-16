@@ -183,3 +183,8 @@ extern "C" __global__ __launch_bounds__(256, 1) void solve(Inputs in, const Plan
     else if (in.a && blockIdx.x <= in.a->nbArticulations)
         solveArm(in, blockIdx.x - 1);
 }
+
+#include "tree.cuh"
+#include "tree_partitions.cuh"
+#include "tree_static.cuh"
+#include "fixed_solver.cuh"
