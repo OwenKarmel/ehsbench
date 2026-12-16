@@ -65,6 +65,16 @@ __device__ __noinline__ void coupledArms(Inputs in, const Plan* plan, Coupled& g
         ri = firstArm ? b.bodyBIndex[slot] : b.bodyAIndex[slot];
         di = decode((firstArm ? b.remappedBodyBIndex[slot] : b.remappedBodyAIndex[slot]) - out);
     }
+    // One lane owns each link. Consume set bits in ascending order so
+    // splitting the sums across links preserves the original addition order.
+    static_assert(maxTouches <= 32);
+    unsigned mask = 0;
+    if (armWarp) {
+        for (unsigned i = 0; i < moving; ++i) {
+            auto entry = plan->touch[i];
+            if (entry.arm == armId && entry.link == lane) mask |= 1u << i;
+        }
+    }
     float dt = in.s->stepDt;
     auto* pool = w.solverBodyVelPool;
     float elapsed = dt;
@@ -108,12 +118,15 @@ __device__ __noinline__ void coupledArms(Inputs in, const Plan* plan, Coupled& g
         exchange<true>();
         if (armWarp) {
             auto& arm = group.arm[armId];
-            if (!lane) {
+            if (mask) {
                 float scale = 1.f / float(max(1u, sh.count[NB + armId]));
-                for (unsigned i = 0; i < moving; ++i) {
-                    auto entry = plan->touch[i];
-                    if (entry.arm == armId) arm.l[entry.link].imp += group.impulse[i] * scale;
-                }
+                V sum = V::Zero();
+                for (unsigned field = mask; field; field &= field - 1)
+                    sum += group.impulse[__ffs(field) - 1] * scale;
+                arm.l[lane].imp = sum;
+            }
+            __syncwarp();
+            if (!lane) {
                 if (arm.simple) arm.internal<true, true>(in, armId, elapsed);
                 else arm.internal<true, false>(in, armId, elapsed);
                 arm.propagate();
