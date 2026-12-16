@@ -19,7 +19,7 @@ export OMNI_KIT_ACCEPT_EULA=YES
 tools/realtime/docker.sh --scripted --pace --require-realtime
 ```
 
-With no task options this exercises both arms for 300 control ticks. The scripted command above must lift the tube on tick 286. Measured time excludes startup, reset and settling. Unpaced runs measure throughput. With `--pace` the benchmark sleeps when ahead and checks whether cumulative lag ever exceeds one control period. Averages above 1× can coexist with late ticks.
+With no task options this exercises both arms for 300 control ticks. The scripted command above must lift the tube on tick 286. Measured time excludes startup, reset and settling. Unpaced runs measure throughput. With `--pace` the benchmark sleeps when ahead and checks whether cumulative lag ever exceeds one control period. Averages above 1× can coexist with late ticks. The report estimates how much work would queue if new commands arrived at fixed intervals. Read `max_backlog_ms` for the worst delay and `backlog_tick` for the first tick with that delay, counting from one. A fast tick can catch up with earlier delays. It cannot bank time for future inputs. Use `max_lag_ms` in paced runs to see actual lateness including OS scheduling.
 
 ## Try the simulated robot in the headset
 
@@ -104,7 +104,7 @@ tools/realtime/oracle-docker.sh banana_in_bowl --placement-seed 0 \
 
 The first two runs check physics and actions at every step, including a separate trace of the settling motion. The comparison uses exact numeric equality. Read `differences` in `benchmark.json` if comparison fails. A policy can succeed even if an individual sample differs. In particular, very small differences in summed normal and tangential contact sensor readings also occurred across separate stock runs. Repeat the stock run with the same reference to measure that variability. Use `--trace` instead of `--trace-forces` on the baseline for a motion and action check without the additional force readbacks.
 
-The final run measures throughput without tracing. The clock starts at the first command, includes subsequent policy decisions, camera rendering and saving, and ends with the last step or saved frame. Startup, settling, the first policy decision and final report generation are outside that interval. The report lists setup time and any layout precomputation. The total step count, per-step timings and complete RGB files are retained. Use a Python installation with NumPy at the repository root to check saved images separately.
+The final run measures throughput without tracing. The clock starts at the first command, includes subsequent policy decisions, camera rendering and saving, and ends with the last step or saved frame. Startup, settling, the first policy decision and final report generation are outside that interval. The report lists setup time and any layout precomputation. The top-level step times cover the simulator call. The `cycle` summary and `cycle_s` in `timing.npz` include the command loop through the next policy decision. The final interval ends when the last step or save completes. The total step count, per-step timings and complete RGB files are retained. Use a Python installation with NumPy at the repository root to check saved images separately.
 
 ```bash
 python -m ehsbench.arena.oracle_frames .cache/check-banana --reference .cache/stock-banana

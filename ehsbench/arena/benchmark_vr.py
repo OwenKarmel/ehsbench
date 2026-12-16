@@ -19,6 +19,7 @@ import numpy as np
 from .. import rig
 from ..tasks import TASKS
 from ..vr_follower import DEFAULT_POLICY, make_backend_class
+from .timing import tick_metrics
 
 
 def measure(backend, args):
@@ -72,8 +73,7 @@ def measure(backend, args):
                   setup_s=plan - start, plan_s=started - plan, stage_bytes=len(payload),
                   ticks=len(actions), physics_steps=count, wall_s=wall, simulated_s=simulated,
                   realtime_factor=simulated / wall, work_factor=simulated / float(ticks.sum()),
-                  mean_ms=float(ticks.mean() * 1000), p95_ms=float(np.percentile(ticks, 95) * 1000),
-                  max_ms=float(ticks.max() * 1000), over_budget=int((ticks > backend.control_dt).sum()),
+                  **tick_metrics(ticks, backend.control_dt),
                   max_lag_ms=max_lag * 1000 if args.pace else None, renderer=backend.renderer,
                   cameras=backend.cameras, paced=args.pace, last_phase=getattr(backend.policy, "phase", ""),
                   native_ik=all(model._native is not None for model in backend.env.ik.values()))

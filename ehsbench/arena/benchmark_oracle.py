@@ -16,6 +16,7 @@ from unittest.mock import patch
 import numpy as np
 
 from .benchmark import compare, has_forces, physics_trace
+from .timing import tick_metrics
 
 
 def check_clock(steps, count, dt, decimation, control_hz):
@@ -66,6 +67,7 @@ class Monitor:
         self.profile = cProfile.Profile() if args.profile else None
         self.trace = ExitStack()
         self.actions, self.outcomes, self.costs, self.frames = [], [], [], []
+        self.begins = []
         self.start = self.end = None
         self.saved = set()
         self.failed = True
@@ -130,8 +132,12 @@ class Monitor:
         self.config["ik_graph_replays"] = sum(g.replays for g in self.graphs) - self.initial_replays
         result = json.loads((self.args.out / "result.json").read_text())
         wall = self.end - self.start
+        # Consecutive commands include the intervening frame storage and
+        # policy decision. The last cycle ends at the last step or save.
+        cycles = np.diff([*self.begins, self.end])
         report = dict(self.config, steps=steps, physics_steps=count, simulated_s=sim_s, wall_s=wall,
-                      realtime_factor=sim_s / wall, step_s=sum(self.costs), mean_ms=1000 * float(np.mean(self.costs)),
+                      realtime_factor=sim_s / wall, cycle=tick_metrics(cycles, 1 / self.config["control_hz"]),
+                      step_s=sum(self.costs), mean_ms=1000 * float(np.mean(self.costs)),
                       p95_ms=1000 * float(np.percentile(self.costs, 95)), max_ms=1000 * max(self.costs),
                       camera_reads=len(self.frames), frames_saved=len(self.saved), camera_s=sum(self.frames), result=result)
         if self.sampling:
@@ -152,7 +158,7 @@ class Monitor:
                                 "max_position", "max_velocity", "partitions", "result"):
                         if report[key] != other[key]:
                             report["differences"][key] = {"expected": other[key], "actual": report[key]}
-        np.savez(self.args.out / "timing.npz", step_s=self.costs, camera_s=self.frames)
+        np.savez(self.args.out / "timing.npz", step_s=self.costs, camera_s=self.frames, cycle_s=cycles)
         print("Oracle benchmark", json.dumps(report, sort_keys=True), flush=True)
         (self.args.out / "benchmark.json").write_text(json.dumps(report, indent=2) + "\n")
         self.failed = (result["status"] != "scored" or bool(report.get("differences"))
@@ -201,6 +207,9 @@ class Monitor:
                 if self.profile:
                     self.profile.enable()
                 self.start = time.perf_counter()
+                self.begins.append(self.start)
+            else:
+                self.begins.append(time.perf_counter())
             if self.sampling:
                 self.actions.append(np.asarray(action.data).copy())
             before = time.perf_counter()

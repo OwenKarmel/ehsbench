@@ -14,6 +14,7 @@ import numpy as np
 
 from ..tasks import TASKS
 from .env import EHSBenchEnv, _np
+from .timing import tick_metrics
 
 
 def command(home: np.ndarray, t: float) -> np.ndarray:
@@ -206,8 +207,7 @@ def run(env, args, reference=None) -> dict:
                            f"and success={result.success}")
     summary = dict(task=args.task, seed=args.seed, ticks=len(intervals), physics_steps=count,
                    simulated_s=simulated, wall_s=wall, realtime_factor=simulated / wall,
-                   mean_ms=1000 * float(np.mean(intervals)), p95_ms=1000 * float(np.percentile(intervals, 95)),
-                   max_ms=1000 * max(intervals), over_budget=sum(t > env.control_dt for t in intervals),
+                   **tick_metrics(intervals, env.control_dt),
                    paced=args.pace, tracing=tracing, success=result.success, done=result.done)
     if args.pace:
         summary.update(max_lag_ms=1000 * max_lag, work_s=sum(intervals))
