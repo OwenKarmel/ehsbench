@@ -29,6 +29,7 @@ fi
 if [[ ${1:-} == --test-kernels ]]; then
     exec docker run "${args[@]}" --entrypoint /bin/bash "$image" -ec '
         .cache/realtime/test-correlation
+        .cache/realtime/test-projections
         tools/realtime/run.sh .cache/realtime/test-partitions
         echo "Ordered CUDA graph replay passed"'
 fi

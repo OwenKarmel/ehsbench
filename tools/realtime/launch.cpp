@@ -75,6 +75,7 @@ struct Kernels {
     CUfunction listTriangles = nullptr, testTriangles = nullptr, countTriangles = nullptr,
                emitTriangles = nullptr, orderTriangles = nullptr, correlatePairs = nullptr;
     CUfunction tree = nullptr, walls = nullptr, review = nullptr;
+    CUfunction projCount = nullptr, projOrder = nullptr;
     CUfunction stages[7]{}, inspect = nullptr, solve = nullptr;
     CUdeviceptr treeStorage = 0;
     CUdeviceptr workspace = 0, plan = 0, topology = 0;
@@ -105,6 +106,8 @@ struct Kernels {
         CHECK(cuModuleGetFunction(&solve, solver, "solve"));
         CHECK(cuModuleGetFunction(&review, solver, "inspectTree"));
         CHECK(cuModuleGetFunction(&tree, solver, "solveTree"));
+        CHECK(cuModuleGetFunction(&projCount, solver, "countProjections"));
+        CHECK(cuModuleGetFunction(&projOrder, solver, "orderProjections"));
         CHECK(cuModuleGetFunction(&walls, solver, "solveWalls"));
         CHECK(cuFuncSetAttribute(tree, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 100352));
         CHECK(cuFuncSetAttribute(walls, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 100352));
@@ -296,6 +299,17 @@ CUresult dispatch(Launch launch, CUfunction f, unsigned gx, unsigned gy, unsigne
         }
         const char* name = nullptr;
         if (cuFuncGetName(&name, f) == CUDA_SUCCESS && name) {
+            if (gx == 32 && gy == 3 && gz == 1 && bx == 1024 && by == 1 && bz == 1 && !sm) {
+                const bool count = !std::strcmp(name, "radixSortMultiBlockLaunchWithCount");
+                if (count || !std::strcmp(name, "radixSortMultiCalculateRanksLaunchWithCount")) {
+                    unsigned n = arg<unsigned>(args, 1), bit = arg<unsigned>(args, 2);
+                    if (n && n <= 4096 && !(n % 4) && bit <= 28 && !(bit % 4)) {
+                        CHECK(kernels.init());
+                        return launch(count ? kernels.projCount : kernels.projOrder, 3, 1, 1, n <= 512 ? 512 : 1024,
+                                      1, 1, 0, st, args, nullptr);
+                    }
+                }
+            }
             if (gy == 1 && gz == 1 && bx == 32 && by == 2 && bz == 1) {
                 if (!std::strcmp(name, "midphaseGeneratePairs") && arg<unsigned>(args, 0) > 0 &&
                     arg<unsigned>(args, 0) <= 16 && gx == (arg<unsigned>(args, 0) + 1) / 2)

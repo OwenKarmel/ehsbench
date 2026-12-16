@@ -188,3 +188,4 @@ extern "C" __global__ __launch_bounds__(256, 1) void solve(Inputs in, const Plan
 #include "tree_partitions.cuh"
 #include "tree_static.cuh"
 #include "fixed_solver.cuh"
+#include "projections.cuh"
