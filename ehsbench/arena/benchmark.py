@@ -48,7 +48,7 @@ def snapshot(env, state, *, done=False) -> dict[str, np.ndarray]:
     return fields
 
 
-def compare(actual, reference) -> dict:
+def compare(actual, reference, *, compare_prefix=False) -> dict:
     """No tolerances. Report the first differing sample and largest absolute delta per field."""
     if set(reference) != set(actual):
         raise ValueError("Reference and run have different fields")
@@ -56,12 +56,18 @@ def compare(actual, reference) -> dict:
     for name, values in actual.items():
         expected = reference[name]
         if expected.shape != values.shape:
-            raise ValueError(f"{name} has shape {values.shape}, expected {expected.shape}")
+            if not compare_prefix or not expected.ndim or not values.ndim or expected.shape[1:] != values.shape[1:]:
+                raise ValueError(f"{name} has shape {values.shape}, expected {expected.shape}")
+            # Policies may stop earlier or later after a divergence. A missing
+            # suffix fails parity even if every shared sample is identical.
+            length = min(len(expected), len(values))
+            errors[name] = {"first": length, "expected_length": len(expected), "actual_length": len(values)}
+            expected, values = expected[:length], values[:length]
         if np.array_equal(expected, values):
             continue
         first = int(np.nonzero(expected != values)[0][0])
         delta = np.subtract(values, expected, dtype=np.float64)
-        errors[name] = {"first": first, "max_abs": float(np.abs(delta).max())}
+        errors.setdefault(name, {}).update(first=first, max_abs=float(np.abs(delta).max()))
     return errors
 
 

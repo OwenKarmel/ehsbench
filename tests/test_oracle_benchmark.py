@@ -53,3 +53,17 @@ def test_wrenches_and_contact_views_are_sampled_at_the_actual_physics_dt():
         "physics.hand.normal": ("normal", 1/120),
         "physics.hand.friction": ("friction", 1/120),
     }
+
+
+def test_oracle_detects_first_difference_across_unequal_runs(tmp_path):
+    field = "physics.robot.joints"
+    path = tmp_path / "stock.npz"
+    np.savez(path, **{field: np.zeros((16, 1, 13)), "actions": np.zeros((2, 5))})
+    observed = {field: np.zeros((8, 1, 13)), "actions": np.zeros((1, 5))}
+    observed[field][5, 0, 0] = 0.25
+    assert check_trace(observed, 8, path) == {
+        field: {"expected_length": 16, "actual_length": 8, "first": 5, "max_abs": 0.25},
+        "actions": {"expected_length": 2, "actual_length": 1, "first": 1},
+    }
+    with pytest.raises(ValueError, match="shape"):
+        check_trace({**observed, field: np.zeros((8, 1, 11))}, 8, path)

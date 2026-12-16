@@ -32,7 +32,7 @@ def check_trace(samples, count, reference):
     if reference is None:
         return {}
     with np.load(reference, allow_pickle=False) as data:
-        return compare(samples, data)
+        return compare(samples, data, compare_prefix=True)
 
 
 class Monitor:
@@ -110,6 +110,8 @@ class Monitor:
                       camera_reads=len(self.frames), frames_saved=len(self.saved), camera_s=sum(self.frames), result=result)
         if self.sampling:
             self.samples.update(actions=np.stack(self.actions), outcomes=np.asarray(self.outcomes, dtype=np.uint8))
+            if self.args.trace:
+                np.savez(self.args.out / "trace.npz", **self.samples)
             report["differences"] = check_trace(self.samples, count, self.args.reference)
             if self.args.reference:
                 recorded = self.args.reference.with_name("benchmark.json")
@@ -119,8 +121,6 @@ class Monitor:
                                 "max_position", "max_velocity", "partitions", "result"):
                         if report[key] != other[key]:
                             report["differences"][key] = {"expected": other[key], "actual": report[key]}
-            if self.args.trace:
-                np.savez(self.args.out / "trace.npz", **self.samples)
         np.savez(self.args.out / "timing.npz", step_s=self.costs, camera_s=self.frames)
         print("Oracle benchmark", json.dumps(report, sort_keys=True), flush=True)
         (self.args.out / "benchmark.json").write_text(json.dumps(report, indent=2) + "\n")
