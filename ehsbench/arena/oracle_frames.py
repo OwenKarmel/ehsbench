@@ -57,6 +57,8 @@ def audit(run: Path, reference: Path | None = None):
         previous = last_reference = None
         motion, delta, ahead, behind = [], [], [], []
         blank = []
+        first = None
+        max_level_delta = 0
         for i in range(steps + 1):
             image = _read(actual[name, i], size)
             if not np.any(image != image[0, 0]):
@@ -65,7 +67,13 @@ def audit(run: Path, reference: Path | None = None):
                 motion.append(_mae(image, previous))
             if reference is not None:
                 target = _read(expected[name, i], size)
-                delta.append(_mae(image, target))
+                error = np.abs(np.subtract(image, target, dtype=np.int16))
+                delta.append(float(error.mean()))
+                max_level_delta = max(max_level_delta, int(error.max()))
+                if first is None and delta[-1]:
+                    y, x, c = (int(v) for v in np.unravel_index((error != 0).argmax(), error.shape))
+                    first = dict(frame=i, x=x, y=y, channel="RGB"[c],
+                                 expected=int(target[y, x, c]), observed=int(image[y, x, c]))
                 if i:
                     ahead.append(_mae(image, last_reference))
                     behind.append(_mae(previous, target))
@@ -74,20 +82,26 @@ def audit(run: Path, reference: Path | None = None):
         result = dict(frames=steps + 1, blank=blank, repeated=motion.count(0.0),
                       adjacent_mae=float(np.mean(motion)))
         if reference is not None:
-            result.update(aligned_mae=float(np.mean(delta)), max_frame_mae=max(delta),
+            result.update(changed_frames=len(delta) - delta.count(0.), first_difference=first,
+                          max_level_delta=max_level_delta, aligned_mae=float(np.mean(delta)), max_frame_mae=max(delta),
                           previous_reference_mae=float(np.mean(ahead)), next_reference_mae=float(np.mean(behind)))
         results[name] = result
     return results
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     parser.add_argument("--reference", type=Path)
-    args = parser.parse_args()
+    parser.add_argument("--require-identical", action="store_true",
+                        help="Fail on any different RGB value, including the initial observation")
+    args = parser.parse_args(argv)
+    if args.require_identical and args.reference is None:
+        parser.error("--require-identical needs a reference run")
     results = audit(args.run, args.reference)
     print(json.dumps(results, indent=2))
-    return int(any(r["blank"] or r["adjacent_mae"] == 0 for r in results.values()))
+    return int(any(r["blank"] or r["adjacent_mae"] == 0 or (args.require_identical and r["changed_frames"])
+                   for r in results.values()))
 
 
 if __name__ == "__main__":

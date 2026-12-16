@@ -48,3 +48,24 @@ def test_blank_missing_duplicate_and_wrong_dtype(tmp_path):
     (folder / name).unlink()
     with pytest.raises(ValueError, match="Missing"):
         audit(tmp_path)
+
+
+def test_strict_rgb_check_includes_initial_frame_and_one_channel(tmp_path):
+    from ehsbench.arena.oracle_frames import main
+
+    stock, other = tmp_path / "stock", tmp_path / "other"
+    episode(stock)
+    frames = episode(other)
+    args = [str(other), "--reference", str(stock), "--require-identical"]
+    assert main(args) == 0
+    initial = frames / "~f1~trial~hand_rgb_000000.npy"
+    image = np.load(initial)
+    image[2, 1, 2] = 1
+    np.save(initial, image)
+    assert main(args) == 1
+    assert main(args[:-1]) == 0
+    stats = audit(other, stock)["hand_rgb"]
+    assert stats["changed_frames"] == stats["max_level_delta"] == 1
+    assert stats["first_difference"] == dict(frame=0, x=1, y=2, channel="B", expected=0, observed=1)
+    with pytest.raises(SystemExit):
+        main([str(other), "--require-identical"])
