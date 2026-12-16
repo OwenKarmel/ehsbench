@@ -14,7 +14,7 @@ cache="$(realpath "$cache")"
 if [[ ${1:-} == --prepare-browser ]]; then
     exec "$root/tools/realtime/vr-browser.sh" "$cache" "$image"
 fi
-if [[ ${1:-} != --video-bench && ! -f "$mrrobo/mrrobo/embodiments/ehsbench_oracle.py" ]] ||
+if [[ ${1:-} != --video-bench && ${1:-} != --replay-video && ! -f "$mrrobo/mrrobo/embodiments/ehsbench_oracle.py" ]] ||
    [[ ${1:-} != --check-policy && ! -f "$vrlb/vr_leader_bench/vr/stage.py" ]]; then
     echo "Set VRLB and MRROBO to the spectator-enabled vr-leader-bench and MrRobo checkouts." >&2
     exit 2
@@ -33,6 +33,22 @@ if [[ ! -e "$cache/vr-python/.ready" ]]; then
             touch /cache/vr-python/.ready'
 fi
 if [[ ${1:-} == --prepare ]]; then exit 0; fi
+if [[ ${1:-} == --replay-video ]]; then
+    if [[ ! ${2:-} =~ ^[a-zA-Z0-9_-]{1,64}$ || ! -f "$cache/vr-check/$2.zip" ]]; then
+        echo "Use --replay-video NAME with an existing --save-frames recording." >&2
+        exit 2
+    fi
+    # Only the loopback HTTP listener must be reachable by adb reverse.
+    # Mount one recording. The replay never starts ROS or a robot node.
+    recording="$cache/vr-check/$2.zip"
+    shift 2
+    exec docker run --rm --init --network host --no-healthcheck --read-only --tmpfs /tmp \
+        --user "$(id -u):$(id -g)" --cap-drop=ALL -e HOME=/tmp -e NVIDIA_VISIBLE_DEVICES=void -e CUDA_VISIBLE_DEVICES= \
+        -v "$recording:/replay.zip:ro" -v "$root/tools/realtime/vr_replay.py:/vr_replay.py:ro" \
+        -v "$cache/vr-python:/vr-python:ro" -v "$vrlb:/work/vrlb:ro" \
+        -e PYTHONPATH=/work/vrlb:/vr-python -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1 \
+        --entrypoint python "$image" /vr_replay.py /replay.zip --port "${VR_LOCAL_PORT:-8442}" "$@"
+fi
 if [[ ${1:-} == --video-bench ]]; then
     # This sends controller messages to a real ROS leader. Isolate both
     # directions from other ROS participants, even on the local machine.

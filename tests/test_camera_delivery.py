@@ -161,6 +161,17 @@ def test_docker_check_uses_isolated_network_external_cache_and_named_browser_tar
     assert cpu[cpu.index("--network") + 1] == "none" and "--gpus" not in cpu
     assert "NVIDIA_VISIBLE_DEVICES=void" in cpu and "CUDA_VISIBLE_DEVICES=" in cpu
     assert cpu[cpu.index("--cpuset-cpus") + 1] == "4,5,6,7" and cpu[-5:] == bench[1:]
+    (tmp_path / "cache/vr-check").mkdir()
+    (tmp_path / "cache/vr-check/lift.zip").touch()
+    replay = [command[0], "--replay-video", "lift", "--desktop"]
+    env2 = dict(cpu_env, VR_LOCAL_PORT="18723")
+    player = subprocess.run(replay, env=env2, capture_output=True, text=True, check=True).stdout.splitlines()
+    assert "--gpus" not in player and "NVIDIA_VISIBLE_DEVICES=void" in player and "--read-only" in player
+    assert f"{tmp_path}/cache/vr-check/lift.zip:/replay.zip:ro" in player
+    assert player[-5:] == ["/vr_replay.py", "/replay.zip", "--port", "18723", "--desktop"]
+    for name in ("missing", "../vr-check/lift"):
+        bad = subprocess.run([command[0], "--replay-video", name], env=env2, capture_output=True, text=True)
+        assert bad.returncode == 2 and not bad.stdout
     (tmp_path / "v/vr_leader_bench/ros/video.py").unlink()
     wrong = subprocess.run(command, env=env, capture_output=True, text=True)
     assert wrong.returncode == 2 and "VRLB" in wrong.stderr and not wrong.stdout

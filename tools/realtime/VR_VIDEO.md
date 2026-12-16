@@ -32,6 +32,31 @@ the actual WebXR application with a virtual stereo session and two tracked contr
 The second WebSocket observer remains on direct loopback. The link applies fixed delay and TCP serialization.
 It cannot reproduce every aspect of Wi-Fi.
 
+### Try a headset with a camera recording
+
+Use a recording made by `--check ... --save-frames NAME`. Set `EHSBENCH_HOST_CACHE` to the
+same cache used to record it. The example assumes a lift saved as `my-lift`.
+
+```bash
+adb reverse tcp:8442 tcp:8442
+tools/realtime/vr-docker.sh --replay-video my-lift 2>&1 | tee replay.log
+```
+
+Open the printed loopback URL on the headset and enter VR with both controllers tracked.
+The empty bench supplies only the controls and the three camera panels. Playback starts on XR entry,
+stops when you leave or reach the end, and uses the recorded camera intervals. Add `--desktop`
+to start when a desktop browser connects. If port 8442 is busy, choose an unused `VR_LOCAL_PORT`
+and use it in both arguments to `adb reverse`. Remove the mapping you created when finished
+with `adb reverse --remove tcp:8442`.
+
+The display identifies recorded playback. The launcher starts a loopback WebSocket listener
+without ROS, Isaac or any robot interface. It ignores the controls for motion. It reads complete
+timestamp-matched sets and skips expired sets when late. It preserves the compressed pixels,
+stream and sequence IDs. The timestamps start afresh just before the host reads each set.
+Use `python3 "$VRLB/tools/headset_report.py" replay.log` to check the browser, link and controller
+rate in this mode. These times exclude live control, rendering the camera image, encoding it
+and passing it through ROS. Use separate logs for real teleoperation.
+
 ## Operate the robot
 
 Follow [the build and preflight instructions](README.md#start-here) first. Reserve the GPU before these commands.
