@@ -10,7 +10,7 @@ cache="$(realpath "$cache")"
 args=(--rm --shm-size=4g --no-healthcheck
     -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache"
     -w /work/ehsbench -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/work/ehsbench
-    -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID
+    -e EHSBENCH_PHYSX -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID
     -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}")
 if [[ ${1:-} == --build ]]; then
     shift
@@ -21,6 +21,10 @@ args+=(--gpus all)
 if [[ ${1:-} == --preflight ]]; then
     shift
     exec docker run "${args[@]}" --entrypoint python "$image" tools/realtime/preflight.py "$@"
+fi
+if [[ ${1:-} == --render-devices ]]; then
+    exec docker run "${args[@]}" -e MUJOCO_GL=egl -e PYOPENGL_PLATFORM=egl --entrypoint python "$image" \
+        -m ehsbench.egl_devices
 fi
 if [[ ${1:-} == --test-kernels ]]; then
     exec docker run "${args[@]}" --entrypoint /bin/bash "$image" -ec '

@@ -34,7 +34,7 @@ source "$root/tools/realtime/runtime-cache.sh"
 exec docker run --rm --init "${runtime_mounts[@]}" --gpus all --shm-size=4g --no-healthcheck --network "$network" \
     -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache" \
     -v "$vrlb:/work/vrlb:ro" -v "$mrrobo:/opt/mrrobo:ro" -w /tmp \
-    -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID \
+    -e EHSBENCH_PHYSX -e EHSBENCH_RENDER_GPU -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID \
     -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" \
     -e VR_HOST="${VR_HOST:-127.0.0.1}" -e VR_PORT="${VR_PORT:-8443}" -e VR_LOCAL_PORT="${VR_LOCAL_PORT:-8442}" \
     -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-137}" -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \

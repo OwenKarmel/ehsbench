@@ -106,7 +106,7 @@ class StageCameras(LatestFrames):
         env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
         env.update(PYOPENGL_PLATFORM="egl", MUJOCO_GL="egl", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
         if device is not None:
-            env["MUJOCO_EGL_DEVICE_ID"] = str(device)
+            env["EHSBENCH_RENDER_GPU"] = str(device)
         self._conn, child = Pipe()
         with child:
             command = [sys.executable, "-m", "ehsbench.vr_cameras", str(child.fileno())]
@@ -153,12 +153,14 @@ class StageCameras(LatestFrames):
 def _serve(conn: Connection):
     renderer = None
     try:
+        from .egl_devices import configure
         from .vr_render import StageRenderer
 
+        selected = configure()
         args, initial = conn.recv()
         renderer = StageRenderer(*args)
         renderer.draw(initial)  # Finish shader compilation before the first episode.
-        conn.send((True, renderer.device))
+        conn.send((True, renderer.device + selected))
         while True:
             conn.send((True, renderer.draw(conn.recv())))
     except (EOFError, BrokenPipeError):

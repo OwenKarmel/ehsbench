@@ -31,11 +31,15 @@ def main() -> None:
     parser.add_argument("--isaac", type=Path, default=Path("/isaac-sim"))
     args = parser.parse_args()
     directory = args.directory.resolve()
-    plugins = list(args.isaac.glob("extscache/omni.physx.gpu-*/bin/libPhysXGpu_64.so"))
-    if len(plugins) != 1:
-        raise RuntimeError(f"Expected one GPU PhysX plugin in the Arena image, found {plugins}")
-    _verify_plugin(plugins[0])
-    print(f"Verified {plugins[0]}", flush=True)
+    mode = os.environ.get("EHSBENCH_PHYSX", "accelerated")
+    if mode not in {"accelerated", "stock"}:
+        parser.error("Set EHSBENCH_PHYSX to accelerated or stock")
+    if mode == "accelerated":
+        plugins = list(args.isaac.glob("extscache/omni.physx.gpu-*/bin/libPhysXGpu_64.so"))
+        if len(plugins) != 1:
+            raise RuntimeError(f"Expected one GPU PhysX plugin in the Arena image, found {plugins}")
+        _verify_plugin(plugins[0])
+        print(f"Verified {plugins[0]}", flush=True)
 
     import torch
 
@@ -46,6 +50,9 @@ def main() -> None:
     props = torch.cuda.get_device_properties(0)
     print(f"CUDA device 0 is {props.name} (sm_{props.major}{props.minor}) at "
           f"{props.pci_domain_id:04x}:{props.pci_bus_id:02x}:{props.pci_device_id:02x}")
+    if mode == "stock":
+        print("Using stock PhysX with Lab controls. The GPU kernel adapter is disabled.")
+        return
     _check_device(directory, props)
     load_cubins(directory)
     print(f"Loaded the adapter from {directory} with {shutil.disk_usage(directory).free / 2**30:.1f} GiB free")

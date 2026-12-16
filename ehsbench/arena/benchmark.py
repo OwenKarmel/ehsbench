@@ -184,6 +184,7 @@ def run(env, args, reference=None) -> dict:
     if args.pace:
         summary.update(max_lag_ms=1000 * max_lag, work_s=sum(intervals))
     if before is not None:
+        summary["physx_backend"] = env.realtime.backend
         after = env.realtime.counts()
         summary.update(mesh=after.mesh - before.mesh, fused=after.fused - before.fused,
                        fallback=after.stock - before.stock, last_fallback=after.last_fallback)

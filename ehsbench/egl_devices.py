@@ -1,0 +1,72 @@
+"""Select the graphics device independently of the CUDA ordinal used by Isaac Lab."""
+
+from __future__ import annotations
+
+import ctypes as ct
+import os
+from pathlib import Path
+import uuid
+
+
+def _pci_addresses(root=Path("/proc/driver/nvidia/gpus")):
+    result = {}
+    for path in root.glob("*/information"):
+        for line in path.read_text().splitlines():
+            label, _, value = line.partition(":")
+            if label.strip() == "GPU UUID":
+                result[value.strip().lower()] = path.parent.name.lower()
+    return result
+
+
+def devices():
+    """Return (EGL index, GPU UUID, PCI address) for NVIDIA devices advertising persistent IDs."""
+    from mujoco.egl import egl_ext as egl
+
+    # EGL_EXT_device_persistent_id identifies the device even when CUDA and
+    # EGL enumerate the two cards in different orders.
+    binary = egl.eglGetProcAddress(b"eglQueryDeviceBinaryEXT")
+    string = egl.eglGetProcAddress(b"eglQueryDeviceStringEXT")
+    if not (binary and string):
+        return []
+    query = ct.CFUNCTYPE(ct.c_uint, ct.c_void_p, ct.c_int, ct.c_int, ct.c_void_p, ct.POINTER(ct.c_int))(binary)
+    extensions = ct.CFUNCTYPE(ct.c_char_p, ct.c_void_p, ct.c_int)(string)
+    pci = _pci_addresses()
+    found = []
+    for index, device in enumerate(egl.eglQueryDevicesEXT()):
+        supported = (extensions(device, 0x3055) or b"").split()  # EGL_EXTENSIONS
+        if b"EGL_EXT_device_persistent_id" not in supported or b"EGL_NV_device_cuda" not in supported:
+            continue
+        raw = (ct.c_ubyte * 16)()
+        size = ct.c_int()
+        if query(device, 0x335C, len(raw), raw, ct.byref(size)) and size.value == len(raw):  # EGL_DEVICE_UUID_EXT
+            name = "GPU-" + str(uuid.UUID(bytes=bytes(raw)))
+            found.append((index, name, pci.get(name.lower(), "")))
+    return found
+
+
+def select(request, available):
+    """Accept an EGL ordinal, an NVIDIA GPU UUID or a full PCI address."""
+    value = str(request).strip().lower()
+    if value.isdecimal():
+        return int(value)
+    matches = [i for i, name, pci in available if value and value in {name.lower(), pci.lower()}]
+    if len(matches) != 1:
+        raise ValueError(f"Could not uniquely identify camera GPU {request!r} in {available}")
+    return matches[0]
+
+
+def configure():
+    """Run only in the worker, before creation of the EGL context."""
+    requested = os.environ.get("EHSBENCH_RENDER_GPU")
+    if requested is None:
+        return ""
+    available = devices()
+    index = select(requested, available)
+    os.environ["MUJOCO_EGL_DEVICE_ID"] = str(index)
+    location = next((pci or name for i, name, pci in available if i == index), "")
+    return f" (EGL {index}{', ' + location if location else ''})"
+
+
+if __name__ == "__main__":
+    for i, name, pci in devices():
+        print(f"EGL {i}  {pci}  {name}")

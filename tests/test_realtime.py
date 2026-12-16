@@ -211,3 +211,30 @@ def test_replay_uses_the_recorded_layout():
         replay_settings("lift_bottle", 0, saved.copy())
     with pytest.raises(ValueError, match="--task lift_bottle"):
         replay_settings("lift_tube", None, saved.copy())
+
+
+def test_stock_physics_mode_does_not_load_an_adapter(monkeypatch, tmp_path):
+    from ehsbench.arena.accelerator import Accelerator
+
+    monkeypatch.setenv("EHSBENCH_PHYSX", "stock")
+    engine = Accelerator("cuda:0", tmp_path)
+    assert engine.backend == "stock" and not any(engine.counts())
+    engine.close()
+    monkeypatch.setenv("EHSBENCH_PHYSX", "unchecked")
+    with pytest.raises(ValueError, match="accelerated or stock"):
+        Accelerator("cuda:0", tmp_path)
+
+
+def test_stock_launcher_never_preloads_private_libraries(monkeypatch, tmp_path):
+    from pathlib import Path
+    import subprocess
+
+    wrapper = Path(__file__).resolve().parents[1] / "tools/realtime/run.sh"
+    monkeypatch.delenv("LD_PRELOAD", raising=False)
+    monkeypatch.setenv("EHSBENCH_PHYSX", "stock")
+    monkeypatch.setenv("EHSBENCH_REALTIME_DIR", str(tmp_path))
+    command = 'test -z "${LD_PRELOAD:-}" && test "$EHSBENCH_REALTIME" = "$EHSBENCH_REALTIME_DIR"'
+    subprocess.run(["bash", str(wrapper), "bash", "-ec", command], check=True)
+    monkeypatch.delenv("EHSBENCH_PHYSX")
+    run = subprocess.run(["bash", str(wrapper), "true"], capture_output=True, text=True)
+    assert run.returncode == 1 and "libehsbench.so" in run.stderr

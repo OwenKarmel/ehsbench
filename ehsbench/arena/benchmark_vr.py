@@ -78,6 +78,7 @@ def measure(backend, args):
                   cameras=backend.cameras, paced=args.pace, last_phase=getattr(backend.policy, "phase", ""),
                   native_ik=all(model._native is not None for model in backend.env.ik.values()))
     if before is not None:
+        report["physx_backend"] = backend.env.realtime.backend
         after = backend.env.realtime.counts()
         report.update({k: getattr(after, k) - getattr(before, k) for k in
                        ("mesh", "fused", "stock", "graph_steps", "multi_partition_iterations")})
@@ -113,7 +114,7 @@ def main():
     parser.add_argument("--policy", default=DEFAULT_POLICY)
     parser.add_argument("--cameras", nargs="*", choices=rig.CAMERAS, default=rig.CAMERAS)
     parser.add_argument("--renderer", choices=("isaac", "stage"), default="stage")
-    parser.add_argument("--render-device", type=int)
+    parser.add_argument("--render-device", help="EGL index, GPU UUID or PCI address for stage rendering.")
     parser.add_argument("--camera-hz", type=float, default=8.0)
     parser.add_argument("--pace", action="store_true")
     parser.add_argument("--require-realtime", action="store_true",

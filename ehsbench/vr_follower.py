@@ -314,7 +314,7 @@ def main(argv=None) -> int:
     parser.add_argument("--liquid", choices=("none", "clear", "colored"), help="Override the task's liquid.")
     parser.add_argument("--renderer", choices=("isaac", "stage"), default="isaac",
                         help="Use Isaac RTX or an asynchronous OpenGL viewer of Isaac's stage for VR cameras.")
-    parser.add_argument("--render-device", type=int, help="EGL device index for --renderer stage.")
+    parser.add_argument("--render-device", help="EGL index, GPU UUID or PCI address for stage rendering.")
     parser.add_argument("--camera-hz", type=float, default=8.0, help="Camera frames per second sent to the headset.")
     parser.add_argument("--cameras", nargs="*", default=list(rig.CAMERAS), choices=rig.CAMERAS,
                         help="Cameras to render and publish (none: --cameras with no names).")

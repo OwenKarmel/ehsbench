@@ -97,3 +97,19 @@ def test_stage_transforms_share_one_state_snapshot():
     poses = reader.stage_poses()
     np.testing.assert_array_equal(poses["cap"], np.arange(49, 56))
     np.testing.assert_array_equal(poses["robot/wrist"], np.arange(69, 76))
+
+
+def test_match_render_device_by_pci_address_even_when_ordinals_differ(tmp_path):
+    from ehsbench.egl_devices import _pci_addresses, select
+
+    root = tmp_path / "0000:82:00.0"
+    root.mkdir()
+    (root / "information").write_text("Model: RTX\nGPU UUID:  GPU-aBc\nBus Location: 0000:82:00.0\n")
+    assert _pci_addresses(tmp_path) == {"gpu-abc": "0000:82:00.0"}
+    devices = [(0, "GPU-aBc", "0000:82:00.0"), (2, "GPU-cDe", "0000:41:00.0")]
+    assert select("0000:41:00.0", devices) == 2
+    assert select("GPU-ABC", devices) == 0
+    assert select("1", devices) == 1
+    for ambiguous in ("", "-1", "GPU-not-found"):
+        with pytest.raises(ValueError):
+            select(ambiguous, devices)

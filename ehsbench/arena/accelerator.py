@@ -63,6 +63,12 @@ class Accelerator:
     """Enable kernel-level optimizations without touching actions, observations or timing."""
 
     def __init__(self, device, directory):
+        self.backend = os.environ.get("EHSBENCH_PHYSX", "accelerated")
+        if self.backend == "stock":
+            self._api = None
+            return
+        if self.backend != "accelerated":
+            raise ValueError("Set EHSBENCH_PHYSX to accelerated or stock")
         import torch
 
         if not str(device).startswith("cuda"):
@@ -79,6 +85,8 @@ class Accelerator:
         self._api.ehsEnable(os.fsencode(directory))
 
     def counts(self) -> Counts:
+        if self._api is None:
+            return Counts(*(0 for _ in Counts._fields))
         values = (ctypes.c_uint64 * 4)()
         self._api.ehsStats(values)
         self._api.ehsMidphaseCount.restype = ctypes.c_uint64
@@ -87,7 +95,8 @@ class Accelerator:
         return Counts(*values, self._api.ehsMidphaseCount(), *graphs)
 
     def close(self):
-        self._api.ehsEnable(None)
+        if self._api is not None:
+            self._api.ehsEnable(None)
 
 
 def launch():
