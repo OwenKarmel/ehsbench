@@ -2,6 +2,8 @@
 
 Use the opt-in launchers from the repository root. The adapter targets one simulated environment in the pinned Arena image. EHSBench uses two B601-RS arms, 30 Hz control, eight 1/240 s physics steps per action, 192 position iterations and one velocity iteration. The DROID Harbor tasks use their own controller and physics settings. Neither benchmark drops physics steps to catch up.
 
+The [measured results and remaining timing limits](RESULTS.md) give per-task throughput, missed deadlines, contact comparisons and camera latency. The two-arm live timings include policy and image generation. See the [offline policy check](#recheck-planner-decisions-offline) to test a new IK build on saved observations without a GPU.
+
 ## Start here
 
 Reserve the GPU first. On the shared Ithaca machine use `gpucal list`, then `gpucal add` for an available slot. The Linux launchers assume Docker with NVIDIA GPU support and the local image `isaaclab_arena:a72262a0f1`. The build downloads pinned PhysX sources and CUDA 12.8.1 compiler components. It needs no GPU. The remaining checks use the GPU. Rebuild after changing C++ or CUDA sources.
@@ -34,6 +36,13 @@ In another terminal, with the Quest connected over USB and debugging authorized,
 - **Watch demo** runs the policy against the current simulation. Use the sticks to move or the grips to reposition and scale the room.
 - **Teleoperate** lets each controller drive one arm. Hold a grip to start and move, then push that stick forward or back to open or close the gripper. Switch task or mode from the menu.
 - Press Ctrl+C at the terminal to stop. Remove a USB mapping you created with `adb reverse --remove tcp:8442`.
+
+For 30 Hz video use a bridge that schedules camera delivery independently of controller sampling. Revision `8549768` was tested with the launcher in this checkout. In the earlier bridge the 50 Hz control loop capped the observed frame rate near 25 Hz. Check the actual camera delivery rate before a session.
+
+```bash
+tools/realtime/vr-docker.sh --check teleop --camera-hz 30
+tools/realtime/vr-docker.sh --mode teleop --task lift_tube --camera-hz 30
+```
 
 ### Test without a headset
 
@@ -114,7 +123,7 @@ tools/realtime/docker.sh --baseline --commands .cache/open_tube.npz --trace-forc
 tools/realtime/vr-docker.sh --check-policy .cache/open-stock.npz
 ```
 
-Only the first command runs Isaac Sim. The second uses the Arena Python environment and MrRobo in a CPU-only container. It reconstructs each observation from the measured state before the command and the previous gripper targets. The planner must reproduce all 14 targets exactly on every call. Its report includes CPU time for initial planning, decisions and the slowest call. Set `EHSBENCH_NATIVE_IK=0` to check the Python solver. Multiple full demo traces can be passed together. Scripted lift commands, headset input and the command-only recording do not contain the stock observations required here.
+Only the first command runs Isaac Sim. The second uses the Arena Python environment and MrRobo in a CPU-only container. It reconstructs each observation from the measured state before the command and the previous gripper targets. The planner must reproduce all 14 targets exactly on every call. Look for `"native_ik": true` in the report to confirm the native solver is active. The report includes CPU time for initial planning, decisions and the slowest call. Set `EHSBENCH_NATIVE_IK=0` to check the Python solver. Multiple full demo traces can be passed together. Scripted lift commands, headset input and the command-only recording do not contain the stock observations required here.
 
 ### Drive a registered Isaac Lab robot
 
