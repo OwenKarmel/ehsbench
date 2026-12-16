@@ -25,7 +25,7 @@ With no task options this exercises both arms for 300 control ticks. The scripte
 
 ## Try the simulated robot in the headset
 
-The container runs the WebXR server, the ROS 2 Jazzy leader and the simulated two-arm follower. It needs the spectator version of `vr-leader-bench` and the EHSBench policy in `MrRobo`. Set `VRLB` and `MRROBO` if these trees are outside `$HOME`. The first use installs extra Python packages in the host cache. To do that in advance run `tools/realtime/vr-docker.sh --prepare`.
+Use the [camera setup and timing guide](VR_VIDEO.md) for camera-based operation, synthetic CPU tests and the stereo Chromium check. The container runs the WebXR server, the ROS 2 Jazzy leader and the simulated two-arm follower. Set `VRLB` to the matching spectator-enabled `vr-leader-bench` with independent video publication and per-image timestamps. Set `MRROBO` to the EHSBench policy checkout. The first use installs supplemental Python packages in the host cache. Run `tools/realtime/vr-docker.sh --prepare` to install those packages in advance.
 
 ```bash
 tools/realtime/vr-docker.sh --mode demo --task lift_tube
@@ -37,17 +37,18 @@ In another terminal, with the Quest connected over USB and debugging authorized,
 - **Teleoperate** lets each controller drive one arm. Hold a grip to start and move, then push that stick forward or back to open or close the gripper. Switch task or mode from the menu.
 - Press Ctrl+C at the terminal to stop. Remove a USB mapping you created with `adb reverse --remove tcp:8442`.
 
-For 30 Hz video use a bridge that schedules camera delivery independently of controller sampling. Revision `8549768` was tested with the launcher in this checkout. In the earlier bridge the 50 Hz control loop capped the observed frame rate near 25 Hz. Check the actual camera delivery rate before a session.
+For camera teleoperation, open `http://localhost:8442/?view=cameras&video=1` over the USB mapping. Tap **B** or **Y** to cycle the center camera. The independent video publisher defaults to 30 FPS per screen. It avoids the earlier 25 FPS ceiling caused by polling on 50 Hz control ticks. These checks use the four-camera 30 Hz default.
 
 ```bash
-tools/realtime/vr-docker.sh --check teleop --camera-hz 30
-tools/realtime/vr-docker.sh --mode teleop --task lift_tube --camera-hz 30
+tools/realtime/vr-docker.sh --check teleop
+tools/realtime/vr-docker.sh --mode teleop --task lift_tube --camera-hz 30 --stream-fps 30
 ```
 
 ### Test without a headset
 
 ```bash
-tools/realtime/vr-docker.sh --check teleop
+tools/realtime/vr-docker.sh --prepare-browser
+tools/realtime/vr-docker.sh --check teleop --browser
 tools/realtime/vr-docker.sh --check lift
 tools/realtime/vr-docker.sh --check demo
 tools/realtime/vr-docker.sh --check switch
@@ -60,15 +61,15 @@ The checks use an isolated Docker network. They compare the page served over loc
 
 The `lift` check operates the right hand in teleoperation mode. A separate model converts a successful reference joint path to hand poses, then the test client sends controller poses, squeeze and thumbstick input over WebSocket. The running leader solves IK and sends joint targets to the follower over ROS. The check requires both a measured 15 cm rise and task completion. It uses seed zero and the known layout. It does not perceive the tube from the images.
 
-For an end-to-end test at the full control rate run `tools/realtime/vr-docker.sh --check teleop --camera-hz 30`. The check measures the four ROS streams and three visible WebSocket panels separately. The ROS interval covers the observed follower ticks, using their measured rate. The client interval starts at its first running status. A viewer can join after the robot has started moving. Each stream must exceed the requested rate minus 0.6 Hz. A benchmark of the camera worker alone can pass while this check fails.
+The check measures all four ROS streams and three WebSocket panels over their respective observer intervals. A client can join after the robot starts moving. It reports both whole-episode rates and active rates using timestamps of actual simulator steps. The latter exclude any final static success hold. A skipped frame during motion still counts against the active rate.
 
-`publish_to_client` measures the interval from the follower stamping a ROS JPEG to the local WebSocket client receiving those same bytes. It uses the shared host clock. The check excludes ambiguous repeated JPEGs and unmatched packets from latency calculations, reports those counts, and includes every received packet in its rate and gap calculations. This excludes rendering, the wait for follower pickup, and the time to display the image.
+`ready_to_client` matches producer and observer timestamps by stream and capture sequence. `video` adds capture-to-receipt time, bandwidth, missing sequences, and distinct decoded pixels per active second. With `--browser`, the page also reports first texture draw and confirmation using nonblocking WebGL fences. This excludes headset scanout. See [measurement definitions](VR_VIDEO.md#verify-the-real-simulation-without-a-physical-headset).
 
 Use `--check-frames` in a benchmark to retain every delivered JPEG in RAM and decode each one after the timed loop. The check reports changes per view and rejects a blank frame, incomplete sets or a wholly frozen stream. Run again with `--reference-commands .cache/open_tube.npz` to check the decisions made by the live policy against the previous file. That option only reads the file after the policy finishes.
 
-For camera timing add `--pace --camera-hz 30`. At the 30 Hz control rate, the follower requests a snapshot every control step. At lower rates it uses wall time, preserving fractional intervals such as 8 Hz on a 30 Hz control clock. The queue holds the latest pending snapshot and the latest completed set. A busy worker can skip snapshots. Compare `submitted`, `sets`, `missed_sets` and `max_gap_ms`. For each set retrieved by the follower, `ready_ms` covers submission through rendering and encoding, and `wait_ms` covers the subsequent wait for pickup. Their sum is `age_ms`. The benchmark reports each 95th percentile and stores the individual times with `--save-timing`. Network and headset display delays are outside these measurements.
+For camera timing add `--pace --camera-hz 30`. A completed control step supplies at most one snapshot. Lower rates carry fractional intervals, such as 8 Hz on a 30 Hz control clock. The worker renders one snapshot with one replaceable pending request and hands off completed JPEGs immediately. Compare `submitted`, `sets`, `missed_sets` and `max_gap_ms`. The worker measures submission through rendering and encoding as `ready_ms`, the wait before handoff as `wait_ms`, and their sum as `age_ms`. The benchmark stores individual times with `--save-timing`. Use `--profile-cameras 120` for a separate post-run capacity measurement on distinct poses.
 
-The default stage renderer exports USD geometry, transforms and materials, then renders four calibrated 640×480 views from the most recent live poses in a separate EGL process. It encodes JPEGs at 8 Hz and replaces a pending view when busy. The headset can also display the scene in 3D. The stage renderer uses rasterized lighting and shadows. The DROID harness below always uses its original Isaac cameras.
+The default stage renderer exports USD geometry, transforms and materials, then renders four calibrated 640×480 views from the most recent live poses in a separate EGL process. It encodes JPEGs at 30 Hz by default and replaces a pending view when busy. The headset can also display the scene in 3D. The stage renderer uses rasterized lighting and shadows. The DROID harness below always uses its original Isaac cameras.
 
 For native Isaac RTX rendering, select `--renderer isaac` to run camera work on the simulation thread. The experimental `--renderer isaac-worker` starts another Kit process. It opens a flattened USD copy once, keeps its physics stopped and applies the current body poses and calibrated camera matrices for each render. It needs room for a second Kit instance. Lighting, temporal history, and JPEG compression can produce different pixels. The separate scene only follows the exported body poses. Use the in-process renderer to observe other live edits or deformations.
 

@@ -99,4 +99,4 @@ After building the adapter and accepting NVIDIA's terms, start the demo from the
 OMNI_KIT_ACCEPT_EULA=YES tools/realtime/vr-docker.sh --mode demo --task lift_tube
 ```
 
-For USB access, run `adb reverse tcp:8442 tcp:8442` and visit `http://localhost:8442/` on the headset. The [VR checks](tools/realtime/README.md#test-without-a-headset) use a synthetic client with the actual simulation, ROS and WebSocket transport. A physical Quest still needs a hands-on test.
+For USB access, run `adb reverse tcp:8442 tcp:8442` and visit `http://localhost:8442/` on the headset. For [30 FPS camera teleoperation](tools/realtime/VR_VIDEO.md), use `--mode teleop` and open `http://localhost:8442/?view=cameras&video=1`. The [VR checks](tools/realtime/README.md#test-without-a-headset) can run the headset client in stereo Chromium with the actual simulation, ROS and WebSocket transport. A physical Quest still needs a hands-on test.

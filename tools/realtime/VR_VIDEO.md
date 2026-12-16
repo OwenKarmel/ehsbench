@@ -10,8 +10,7 @@ states. The camera worker never advances the simulator.
 Run the following from the EHSBench root in the pinned Arena image setup. Point `VRLB` at the VR checkout
 that contains `vr_leader_bench/ros/video.py`. The benchmark runs on a private Docker loopback with no GPU access.
 Initial setup downloads supplemental packages. Browser preparation downloads Playwright and Chromium into the cache
-and needs the host's Ubuntu
-x86-64 `libnss3` and `libnspr4` packages.
+and needs the host's Ubuntu x86-64 `libnss3` and `libnspr4` packages.
 
 ```bash
 export VRLB="$HOME/vr-leader-vr30"
