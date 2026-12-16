@@ -23,7 +23,7 @@ from std_msgs.msg import String
 from websockets.exceptions import ConnectionClosed
 
 from ehsbench.arena.timing import (
-    CameraImages, active_camera_span, confirmed_pixels, grip_response, grip_trials, jpeg_delays, ros_camera_rates,
+    CameraImages, active_camera_span, confirmed_pixels, grip_response, grip_trials, host_video_age, jpeg_delays, ros_camera_rates,
 )
 from vr_leader_bench.fake_headset import FakeHeadset, controller, fetch
 from vr_leader_bench.ros import common
@@ -158,7 +158,9 @@ def run_browser(client):
             script = "track => { window.probe.track = track; }"
             if hasattr(client.gesture, "bias_mm"):
                 script = Path(__file__).with_name("vr_visual.js").read_text()
-            page.evaluate(script, dict(hz=hz, samples=track))
+            # Large hand tracks take seconds to serialize as individual
+            # Playwright objects. Transfer plain data once before starting.
+            page.evaluate(f"text => ({script})(JSON.parse(text))", json.dumps(dict(hz=hz, samples=track), allow_nan=False))
         report = observe(page, episode=True, seconds=None, timeout=480, trace=True)
         events = report.pop("frameEvents")
         if client.gesture:
@@ -345,6 +347,7 @@ def main(check_mode, camera_hz=30.):
             arrivals_by_capture.setdefault((tag.sequence, tag.captured_ns), {})[index] = received
         if browser_report:
             events = [e for e in browser_draws if e["panel"] == index]
+            browser_report["panels"][index]["sameHost"] = host_video_age(events, browser_report["hostTimeOriginMs"])
             browser_report["panels"][index].update(
                 confirmed_pixels(events, images_by_id, browser_report["activeSeconds"]))
         changes[index] = audit.changes

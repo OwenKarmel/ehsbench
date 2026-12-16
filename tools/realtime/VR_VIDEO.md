@@ -62,10 +62,24 @@ The counters cover the reported interval. Percentiles use a rolling history. See
 | `--camera-hz` or `CAMERA_HZ` | 30 | Source sets per second. Zero disables capture. At most one exposure per completed control step |
 | `--stream-fps` or `STREAM_FPS` | 30 | Leader limit per visible screen. The independent 50 Hz leader loop still sends commands and state |
 | `--jpeg-quality` or `JPEG_QUALITY` | 80 | JPEG quality from 1 to 100. Try 70 if the measured link is bandwidth limited |
+| `--jpeg-mbps` or `JPEG_MBPS` | 0 | Optional target for the combined JPEG payload in Mbit/s. Zero keeps quality fixed |
 | `--renderer stage` | stage | Independent EGL renderer with USD geometry, calibrated poses, textures, lighting and shadows |
 | `--render-device` | EGL default | EGL device number, UUID or full PCI address. An independent Kit worker needs a numeric Kit device |
 | `--rtx-tiled` | off | One render product for all full-resolution views. Requires `--renderer isaac-worker` |
 | `&sync=0` in the URL | camera view aligns | Draw independently. The normal layout can defer a partial set one refresh per new matching view, at most twice |
+
+For a constrained link, try `--jpeg-mbps 10.5` on a 16 Mbit/s downlink. Set this below the measured link
+capacity to leave space for the other traffic and short bursts. The encoder measures the two wrists plus
+the larger of the two external JPEGs at the configured capture rate. It adjusts the next set between
+quality 40 and your chosen quality ceiling. A lower ceiling stays fixed. The target is approximate, so
+check the actual bandwidth and motion quality. The controller works once per set and never queues, retries
+or skips an exposure. Use the normal fixed setting over a fast link to retain more detail.
+
+For a real headset trial save the leader output, for example with
+`tools/realtime/vr-docker.sh --task lift_tube --mode teleop 2>&1 | tee session.log`. Use the headset's
+`&report=1` option. In a second terminal run `python3 "$VRLB/tools/headset_report.py" session.log`.
+Look for rows with 100% running time and check the slowest panel's confirmed rate and the worst
+camera's p95 completion time. Add `--csv` to see each panel's camera, ROS, leader, link and decode costs.
 
 The stage renderer uses rasterized lighting. Use `--renderer isaac` for the live scene's native RTX cameras.
 The experimental `--renderer isaac-worker` uses another Kit process, a flattened stage and current body poses.
@@ -159,6 +173,7 @@ Set `VR_BROWSER_GPU=1` in a GPU check to draw the virtual stereo scene in headle
 Confirm the device name under `browser.renderer`. This adds work to the workstation GPU, unlike a separate
 headset. It has no effect on the CPU-only `--video-bench` command or a live headset.
 Try `VR_SYNC_PANELS=0` to compare independent display, or `VR_RTT_MS` and `VR_DOWN_MBPS` to emulate a link.
+Use `VR_HEADSET_REPORT=1` in a browser check to include the video overlay and send reports to the host.
 These options affect the test browser. They do not change the camera calibration or production server.
 
 Read the JSON line beginning with `EHSBench VR check`. Keep these measurements separate.
@@ -173,6 +188,7 @@ Read the JSON line beginning with `EHSBench VR check`. Keep these measurements s
 | `video.*.p95_age_ms`, `ready_to_client` | Snapshot to WebSocket receipt, and JPEG-ready to WebSocket receipt, respectively |
 | `synchronization` | Complete and incomplete three-panel sets matched by exposure time and sequence, with arrival skew |
 | `browser.panels` | New textures drawn once per exposure, capture through draw submission, and capture through first observed WebGL fence completion |
+| `browser.panels[*].sameHost` | Independent capture-to-arrival, draw and fence times on the shared host clock. Includes the signed error range for the browser's clock estimate |
 | `browser.startup` | First stereo frame completion time and pre-measurement panel activity, including any early delays during connection and scene setup |
 | `browser.alignment.observations` | Confirmed right wrist sequence, measured cap center and error in pixels, virtual hand correction in mm and capture-to-fence age for each visual alignment decision |
 | `browser.panels[*].distinctFps` | Lower bound on distinct confirmed RGB images per active second. The test joins browser events to the separate observer by panel, stream and sequence. Unmatched images do not contribute |
@@ -190,6 +206,11 @@ the received JPEGs, a per-image `index.csv` and `metrics.json`. With `--browser`
 browser receipt, decode, draw submission and WebGL completion for each confirmed image. Join on
 `panel,stream,sequence` to compare with the separate packet observer. One observer may have joined later
 or dropped different images. Use a new name for every run. No live operator recording is enabled.
+
+For the local Chromium checks only, subtract `clock_bias_ms` from a reported age in `browser.csv` to recover
+the age on the host time base. Check `browser.wallClockResidualMs` near zero at both ends of the run. The
+test uses Chromium's performance time origin and Isaac's capture stamp on the same system. A headset on
+another device needs clock probes. Its estimate can be biased when one direction is congested.
 
 ## Check simulation headroom
 

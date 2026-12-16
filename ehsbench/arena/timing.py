@@ -49,6 +49,25 @@ def confirmed_pixels(events, images, seconds):
                 distinctImages=distinct, distinctFps=distinct / seconds if seconds > 0 else None)
 
 
+def host_video_age(events, time_origin_ms):
+    """Independent timing for local simulation checks only.
+
+    The simulated headset and the video producer share the same OS clock.
+    Subtract the Unix capture timestamp from the page's absolute timestamp.
+    Keep the headset's usual round-trip estimates for comparison.
+    """
+    if not events:
+        return {}
+    relative = np.array([frame["capture"] - time_origin_ms for frame in events])
+    bias = np.array([frame["clockOffset"] - time_origin_ms for frame in events])
+    result = dict(samples=len(events), minClockBiasMs=float(bias.min()), maxClockBiasMs=float(bias.max()))
+    for stage, label in (("arrived", "Arrival"), ("drawn", "CaptureToDraw"), ("confirmed", "CaptureToFence")):
+        age = np.array([frame[stage] for frame in events]) - relative
+        result[f"p95{label}Ms"] = float(np.percentile(age, 95))
+        result[f"max{label}Ms"] = float(age.max())
+    return result
+
+
 def tick_metrics(intervals, period: float) -> dict:
     """Compute throughput statistics and how much work a fixed-rate input could queue.
 

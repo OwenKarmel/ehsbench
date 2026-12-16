@@ -264,6 +264,21 @@ def test_confirmed_images_count_only_matched_distinct_pixels_across_switches():
     assert confirmed_pixels([], {}, 0)["distinctFps"] is None
 
 
+def test_local_webgl_age_is_independent_of_asymmetric_clock_probes():
+    from ehsbench.arena.timing import host_video_age
+
+    # The page origin is shared with Isaac. An artificial 20 ms offset
+    # error on the second packet must not hide a slow render.
+    events = [dict(capture=1100., clockOffset=1000., arrived=106., drawn=115., confirmed=125.),
+              dict(capture=1133., clockOffset=980., arrived=178., drawn=193., confirmed=210.)]
+    timing = host_video_age(events, 1000.)
+    assert timing["samples"] == 2
+    assert timing["maxCaptureToFenceMs"] == 77.
+    assert timing["maxCaptureToDrawMs"] == 60. and timing["maxArrivalMs"] == 45.
+    assert timing["minClockBiasMs"] == -20. and timing["maxClockBiasMs"] == 0.
+    assert host_video_age([], 1000.) == {}
+
+
 def test_grip_response_uses_the_first_wrist_exposure_after_observed_motion():
     from ehsbench.arena.timing import grip_response
 
