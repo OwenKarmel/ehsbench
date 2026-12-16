@@ -20,7 +20,7 @@ from sensor_msgs.msg import CompressedImage, JointState
 from std_msgs.msg import String
 from websockets.exceptions import ConnectionClosed
 
-from ehsbench.arena.timing import jpeg_delays
+from ehsbench.arena.timing import jpeg_delays, ros_camera_rates
 from vr_leader_bench.fake_headset import FakeHeadset, controller, fetch
 from vr_leader_bench.ros import common
 from vr_leader_bench.vr.scene import MESSAGE_STATE, MESSAGE_VIDEO, unpack_state
@@ -178,7 +178,9 @@ def main(check_mode, camera_hz=8.):
     timing = dict(follower=gaps(q[:, 0]), states=gaps(client.state_times), inputs=gaps(client.input_times))
     # Decode after the timed interval so validation cannot delay the network reader.
     published = [item for packets in cameras.values() for item in packets]
-    camera_rates = {name: len(packets) / span for name, packets in cameras.items()}
+    # A demo can already be running while the headset downloads the scene.
+    # Count ROS frames over the time covered by the follower observations.
+    ros_span, camera_rates = ros_camera_rates({k: len(v) for k, v in cameras.items()}, len(joints), joint_hz)
     transport = {}
     changes = {}
     for index, packets in client.panels.items():
@@ -195,6 +197,7 @@ def main(check_mode, camera_hz=8.):
         panels[index] = len(packets) / span
     report = dict(check=check_mode, https=True, mode=mode, task=client.task, switched=switch,
                   requested_hz=camera_hz, ros_camera_hz=camera_rates, publish_to_client=transport,
+                  ros_window_s=ros_span, client_window_s=span,
                   follower_hz=joint_hz, state_hz=len(client.state_times) / span, panel_hz=panels,
                   packet_gaps=timing, panel_changes=changes, controller_target_hz=client.rate,
                   joint_motion=motion.tolist(), vessel_rise_m=max(heights) - heights[0],

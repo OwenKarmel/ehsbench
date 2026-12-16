@@ -52,3 +52,15 @@ def jpeg_delays(published, delivered):
         result.update(median_ms=float(np.median(samples)), p95_ms=float(np.percentile(samples, 95)),
                       max_ms=max(samples))
     return result
+
+
+def ros_camera_rates(counts, joint_samples, joint_hz):
+    """Estimate rates for streams sampled in the same ROS running interval.
+
+    There is one measurement per joint tick, including the first. Use the
+    measured rate so time spent in late ticks counts against throughput.
+    """
+    if joint_samples < 2 or not np.isfinite(joint_hz) or joint_hz <= 0:
+        raise ValueError("Need at least two observations at a positive joint rate")
+    window = joint_samples / joint_hz
+    return window, {name: count / window for name, count in counts.items()}

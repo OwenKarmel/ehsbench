@@ -277,3 +277,15 @@ def test_jpeg_delays_require_unambiguous_payloads_and_a_shared_clock():
     assert jpeg_delays(sent, received[:-1]) == dict(matched=0, excluded=4)
     with pytest.raises(ValueError, match="clock"):
         jpeg_delays(sent, [(10, b"moving")])
+
+
+def test_camera_rate_covers_the_full_ros_episode_even_when_the_client_joins_late():
+    from ehsbench.arena.timing import ros_camera_rates
+
+    # 390 joint states exactly span 13 seconds of 30 Hz control, even if
+    # the remote page only saw the last 11 seconds of a running demo.
+    window, rates = ros_camera_rates({"top": 104, "side": 52}, 390, 30)
+    assert window == 13 and rates == {"top": 8, "side": 4}
+    assert ros_camera_rates({"top": 104}, 390, 15) == (26, {"top": 4})
+    with pytest.raises(ValueError):
+        ros_camera_rates({}, 1, 0)
