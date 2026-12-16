@@ -64,6 +64,19 @@ class LiftGesture:
                                     stick=20.1 <= seconds < 22)}  # End a failed attempt.
 
 
+class VisualLift(LiftGesture):
+    """Introduce a small tracking error. The page must correct it from video."""
+
+    bias_mm = (3., -4.)
+
+    def __call__(self, seconds):
+        sample = super().__call__(seconds)
+        fraction = min(1., max(0., (seconds - 4.) / .4))
+        for axis, mm in enumerate(self.bias_mm):
+            sample["right"]["p"][axis] += fraction * mm / 1000
+        return sample
+
+
 class GripPulses:
     """Virtual hands only. Probe different phases of both control clocks."""
 

@@ -11,6 +11,7 @@ from contextlib import ExitStack
 import json
 import math
 import os
+from pathlib import Path
 import sys
 from time import monotonic, time_ns
 from urllib.error import URLError
@@ -147,11 +148,17 @@ def run_browser(client):
             wait_for_video(page)
             hz, duration = 240, client.gesture.duration if client.gesture else 10
             track = [client.hands(i / hz) for i in range(hz * duration)]
-            page.evaluate("track => { window.probe.track = track; }", dict(hz=hz, samples=track))
+            script = "track => { window.probe.track = track; }"
+            if hasattr(client.gesture, "bias_mm"):
+                script = Path(__file__).with_name("vr_visual.js").read_text()
+            page.evaluate(script, dict(hz=hz, samples=track))
         report = observe(page, episode=True, seconds=None, timeout=480, trace=True)
         events = report.pop("frameEvents")
         if client.gesture:
             report["closures"] = page.evaluate("probe.track.closures ?? []")
+            if hasattr(client.gesture, "bias_mm"):
+                report["alignment"] = page.evaluate("probe.track.result")
+                report["alignment"]["biasMm"] = client.gesture.bias_mm
         report.update(simulated_xr=True, eye_size=eye_size, target_hz=client.rate, rtt_ms=rtt, down_mbps=mbps)
         return report, events
 
@@ -171,6 +178,10 @@ def main(check_mode, camera_hz=30.):
         from vr_lift import LiftGesture
 
         gesture = LiftGesture()
+    elif check_mode == "visual":
+        from vr_lift import VisualLift
+
+        gesture = VisualLift()
     elif check_mode == "latency":
         from vr_lift import GripPulses
 
@@ -210,7 +221,7 @@ def main(check_mode, camera_hz=30.):
     node.create_subscription(JointState, common.FOLLOWER_TOPIC, observe, common.sensor_qos())
     node.create_subscription(String, common.SCENE_STATE_TOPIC, scene, common.sensor_qos())
     browser = os.environ.get("VR_CHECK_BROWSER") == "1"
-    check(browser or check_mode != "latency", "The latency test requires the browser probe")
+    check(browser or check_mode not in ("latency", "visual"), "This test requires the browser probe")
     if gesture and browser:
         node.create_subscription(JointState, common.LEADER_TOPIC,
                                  lambda msg: commands.append(grip_sample(msg)), common.sensor_qos())
@@ -388,6 +399,12 @@ def main(check_mode, camera_hz=30.):
     elif check_mode == "latency":
         check(np.all(motion[:, 6] > .004), "The thumbstick pulses must move both grippers")
     elif gesture:
+        if check_mode == "visual":
+            samples = browser_report["alignment"]["observations"]
+            check(len(samples) >= 4 and samples[0]["error"] > 10 and
+                  all(s["error"] < 2 for s in samples[-3:]) and
+                  len({s["sequence"] for s in samples}) == len(samples),
+                  "Wrist images did not correct the virtual tracking error")
         check(report["vessel_rise_m"] >= 0.15 and "TASK COMPLETE" in report["result"]
               and motion[1, :6].max() > 0.1 and motion[1, 6] > 0.01,
               "Right controller did not grasp and lift the tube in teleoperation mode")
