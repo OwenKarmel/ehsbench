@@ -200,4 +200,5 @@ def grip_trials(sticks, frames, commands, positions, *, time_origin_ms=None):
     for field in ("command_ms", "movement_ms", "capture_ms", "draw_ms", "confirmed_ms"):
         values = [sample[field] for sample in events]
         stats[field] = dict(zip(("min", "median", "p95", "max"), np.percentile(values, [0, 50, 95, 100])))
-    return dict(count=len(events), intervals=stats, events=events)
+    return dict(count=len(events), intervals=stats, events=events,
+                clock="host" if time_origin_ms is not None else "probe")

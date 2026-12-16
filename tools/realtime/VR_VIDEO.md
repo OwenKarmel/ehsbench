@@ -166,6 +166,20 @@ and extremes, and `events` for individual timings. All durations start at the si
 A confirmed frame is the first completed wrist view captured after a measured joint response. It does
 not establish when the fingers became perceptibly different to a human.
 
+To verify actual image motion with the default stage renderer and fixed JPEG quality, record the pulse test.
+Run the pixel check in a Python environment with NumPy and Pillow.
+
+```bash
+VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check latency --save-frames pulse90
+python3 tools/realtime/vr_wrist.py "${EHSBENCH_HOST_CACHE:-.cache}/vr-check/pulse90.zip"
+```
+
+For each pulse, the check finds the first confirmed right wrist image where both fingertip edges have
+moved inward by at least one pixel from their settled positions. It requires the observer's original
+JPEG for every confirmed frame in the trial. The `sequence_delta` compares the first image with visible
+movement against the first capture after measured joint motion. This test uses the fixed seed-zero home
+pose, the original camera calibration and the virtual headset's shared host clock.
+
 `VR_INPUT_HZ` defaults to 72. `VR_EYE_SIZE` controls the virtual eye buffer dimensions, 384 pixels square by
 default for software WebGL. `VR_BROWSER_CPUS` accepts a comma-separated list of available CPU numbers. In an
 Isaac check it applies only to the browser helper. In a CPU-only video benchmark it binds the whole test container.
