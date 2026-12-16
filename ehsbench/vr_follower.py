@@ -194,7 +194,7 @@ def make_backend_class():
             self._action = action.copy()
             result = self.env.step(action)
             self._state = result.state
-            self._capture_step += 1
+            self._record_pose()
             if result.done:
                 self._ended = True
                 self._won = result.success
@@ -280,7 +280,7 @@ def make_backend_class():
             self._action[self.slice] = targets
             result = self.env.step(self._action)
             self._state = result.state
-            self._capture_step += 1
+            self._record_pose()
             if result.done:
                 self._ended = True
                 self._won = result.success
@@ -305,6 +305,20 @@ def make_backend_class():
             if lifted(self._state, self.env.layout):
                 lines.append("Lifted")
             return lines
+
+        def _record_pose(self):
+            self._capture_step += 1
+            self._last_pose_ms = time.time_ns() / 1e6
+            if self._capture_step == 1:
+                self._first_pose_ms = self._last_pose_ms
+
+        def camera_window(self):
+            # The operator's success timer can keep ticking after the final
+            # physics step. Count the last pose for one full control period.
+            if self._capture_step and self.cameras:
+                return dict(steps=self._capture_step, first_ms=self._first_pose_ms,
+                            end_ms=self._last_pose_ms + self.control_dt * 1000)
+            return None
 
         def frames(self) -> dict[str, bytes]:
             if self._worker is None:

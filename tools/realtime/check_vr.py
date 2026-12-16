@@ -21,7 +21,7 @@ from sensor_msgs.msg import CompressedImage, JointState
 from std_msgs.msg import String
 from websockets.exceptions import ConnectionClosed
 
-from ehsbench.arena.timing import jpeg_delays, ros_camera_rates
+from ehsbench.arena.timing import active_camera_span, jpeg_delays, ros_camera_rates
 from vr_leader_bench.fake_headset import FakeHeadset, controller, fetch
 from vr_leader_bench.ros import common
 from vr_leader_bench.vr.scene import MESSAGE_STATE, MESSAGE_VIDEO, unpack_state
@@ -45,6 +45,7 @@ class Client(FakeHeadset):
         self.state_times = []
         self.input_times = []
         self.finished = False
+        self.end_ms = None
 
     def input(self, _):
         now = monotonic()
@@ -87,6 +88,7 @@ class Client(FakeHeadset):
                         self.first = monotonic()
                     if v["state"] == "result" and self.first is not None:
                         self.end = monotonic()
+                        self.end_ms = time_ns() / 1e6
                         self.finished = True
                         return
                 elif self.first is not None:
@@ -126,11 +128,14 @@ def main(check_mode, camera_hz=30.):
     node = rclpy.create_node("ehsbench_simulation_check")
     status = {}
     joints = []
+    last_joint_ms = None
     heights = []
     deadline = monotonic() + 480
 
     def observe(msg):
+        nonlocal last_joint_ms
         if status.get("state") == "running":
+            last_joint_ms = time_ns() / 1e6
             joints.append([monotonic(), *msg.position])
 
     def scene(msg):
@@ -202,6 +207,14 @@ def main(check_mode, camera_hz=30.):
     # A demo can already be running while the headset downloads the scene.
     # Count ROS frames over the time covered by the follower observations.
     ros_span, camera_rates = ros_camera_rates({k: len(v) for k, v in cameras.items()}, len(joints), joint_hz)
+    # A completed simulation may hold the final pose while the success
+    # condition settles. Time that interval independently of the cameras.
+    source = client.status["camera_window"]
+    step_hz = source["steps"] * 1000 / (source["end_ms"] - source["first_ms"])
+    ros_active_s = active_camera_span(ros_span, last_joint_ms + 1000 / joint_hz, source)
+    ws_active_s = active_camera_span(span, client.end_ms, source)
+    ros_active = {name: len(packets) / ros_active_s for name, packets in cameras.items()}
+    ws_active = {i: len(packets) / ws_active_s for i, packets in client.panels.items()}
     changes, video, transport = {}, {}, {}
     for index, packets in client.panels.items():
         timestamps, arrivals, images = zip(*packets)
@@ -209,7 +222,7 @@ def main(check_mode, camera_hz=30.):
         stamps = [read_stamp(image) for image in images]
         video[index] = frame_metrics(arrivals, stamps)
         transport[index] = jpeg_delays(published, [(end, (t.stream, t.sequence)) for end, t in zip(arrivals, stamps)])
-        video[index]["active_hz"] = (len(packets) - 1) / (timestamps[-1] - timestamps[0])
+        video[index]["first_to_last_hz"] = (len(packets) - 1) / (timestamps[-1] - timestamps[0])
         changes[index] = 0
         previous = None
         for jpeg in images:
@@ -224,7 +237,9 @@ def main(check_mode, camera_hz=30.):
         check(changes[index] > 0, f"Static video for panel {index}")
         panels[index] = len(packets) / span
     report = dict(check=check_mode, https=True, mode=mode, task=client.task, switched=switch,
-                  ros_window_s=ros_span, client_window_s=span,
+                  ros_window_s=ros_span, client_window_s=span, pose_hz=step_hz, source_steps=source["steps"],
+                  ros_active_s=ros_active_s, client_active_s=ws_active_s,
+                  ros_active_hz=ros_active, panel_active_hz=ws_active,
                   requested_hz=camera_hz, ros_camera_hz=camera_rates, ready_to_client=transport,
                   follower_hz=joint_hz, state_hz=len(client.state_times) / span, panel_hz=panels,
                   packet_gaps=timing, panel_changes=changes, controller_target_hz=client.rate,
@@ -232,11 +247,11 @@ def main(check_mode, camera_hz=30.):
                   joint_motion=motion.tolist(), vessel_rise_m=max(heights) - heights[0],
                   controller_hz=len(client.input_times) / span, triangles=mesh["triangles"], result=client.status["message"])
     print("EHSBench VR check", json.dumps(report, sort_keys=True), flush=True)
-    check(joint_hz > 29.0, "Follower did not sustain the paced 30 Hz control rate")
+    check(min(joint_hz, step_hz) > 29.0, "Follower did not sustain the paced 30 Hz control rate")
     check(report["state_hz"] > 45, "Fewer than 45 state packets per second")
     check(report["controller_hz"] >= 0.95 * client.rate, "Simulated controller input fell behind")
-    check(min(camera_rates.values()) > camera_hz - .6, f"Expected four ROS streams at {camera_hz:g} Hz")
-    check(set(panels) == {0, 1, 2} and min(panels.values()) >= target - max(0.5, 2 / span),
+    check(min(ros_active.values()) > camera_hz - .6, f"Expected four ROS streams at {camera_hz:g} Hz")
+    check(set(panels) == {0, 1, 2} and min(ws_active.values()) >= target - max(0.5, 2 / ws_active_s),
           f"Expected three active {target:g} Hz panels")
     check(all(v["repeats"] == 0 and "p95_age_ms" in v for v in video.values()),
           "Duplicate, out-of-order or unstamped images")

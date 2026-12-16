@@ -64,3 +64,17 @@ def ros_camera_rates(counts, joint_samples, joint_hz):
         raise ValueError("Need at least two observations at a positive joint rate")
     window = joint_samples / joint_hz
     return window, {name: count / window for name, count in counts.items()}
+
+
+def active_camera_span(observed_s, end_ms, source):
+    """Intersect an observer's interval with independently timed simulation steps.
+
+    A follower can stop stepping before the result message, or a viewer can
+    join after the first pose. Never use camera arrivals to truncate the
+    measurement. Missing first, interior and last frames all count against it.
+    """
+    first = max(source["first_ms"], end_ms - observed_s * 1000)
+    last = min(source["end_ms"], end_ms)
+    if not np.isfinite([first, last]).all() or last <= first:
+        raise ValueError("No common camera and observer interval")
+    return (last - first) / 1000

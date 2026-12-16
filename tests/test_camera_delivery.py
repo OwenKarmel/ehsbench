@@ -129,3 +129,17 @@ def test_renderer_profile_only_replays_distinct_poses_after_live_delivery():
         assert check_images([live[0], tagged]) == {"top": 0}
     finally:
         worker.close()
+
+
+def test_active_camera_window_is_independent_of_drops_and_terminal_hold():
+    from ehsbench.arena.timing import active_camera_span
+
+    source = {"first_ms": 15000, "end_ms": 25000, "steps": 300}
+    # An observer was connected throughout, including a frozen last 600 ms.
+    seconds = active_camera_span(10.6, 25600, source)
+    assert seconds == 10
+    assert 300 / seconds == 30 and 280 / seconds == 28  # missing exposures are not excused
+    assert active_camera_span(8.6, 25600, source) == 8  # viewer connected two seconds late
+    assert active_camera_span(5, 23000, source) == 5
+    with pytest.raises(ValueError):
+        active_camera_span(1, 30000, source)
