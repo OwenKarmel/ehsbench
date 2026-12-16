@@ -54,8 +54,8 @@ def camera_poses(poses, wrist, origin, names):
     return {name: result[name] for name in names}
 
 
-def _geometry(meshes, geoms, bodies):
-    """Pack opaque then translucent triangles into two indexed draws."""
+def _geometry(meshes, geoms, bodies, boxes=None):
+    """Pack opaque then translucent triangles, optionally retaining opaque mesh bounds."""
     vertices, indices, textures = [], [], []
     offset = 0
     counts = []
@@ -78,6 +78,8 @@ def _geometry(meshes, geoms, bodies):
             item = np.empty((len(v), 14), np.float32)
             item[:, :3], item[:, 3:6], item[:, 6:10] = p, normal, rgba
             item[:, 10] = 0 if geom["body"] is None else bodies.index(geom["body"]) + 1
+            if opaque and boxes is not None and faces.size:
+                boxes.append((int(item[0, 10]), count, faces.size, p.min(axis=0), p.max(axis=0)))
             item[:, 11:] = -1
             if "texture" in geom:
                 path, uv = geom["texture"]
@@ -176,6 +178,40 @@ void main() {
 """
 
 
+class OpaqueMeshes:
+    """Conservative visibility test for the camera pass.
+
+    Geometry outside a wrist view can still cast shadows. Keep the complete
+    shadow pass and preserve the original triangle order for all views.
+    """
+
+    def __init__(self, boxes):
+        self.bodies, first, counts, lower, upper = map(np.asarray, zip(*boxes, strict=True))
+        center = (upper + lower) * .5
+        self.sizes = (upper - lower) * .5
+        self.centers = np.c_[center, np.ones(len(boxes))]
+        self.first = (first * 4).astype(np.uintp)
+        self.counts = counts.astype(np.int32)
+
+    def select(self, matrices, views):
+        clip = (views[:, None] @ matrices[None, :])[:, self.bodies]
+        # Six inward-facing planes in each object's local coordinates.
+        w, xyz = clip[..., 3:4, :], clip[..., :3, :]
+        planes = np.concatenate((w + xyz, w - xyz), axis=2)
+        # Maximum signed value over the box. Reject only if every corner
+        # lies outside one plane, allowing for float32 vertex arithmetic.
+        extent = np.einsum("cnij,nj->cni", planes, self.centers)
+        extent += np.einsum("cnij,nj->cni", np.abs(planes[..., :3]), self.sizes)
+        return (extent >= -1e-4).all(axis=-1)
+
+    def draw(self, gl, mask):
+        offsets = self.first[mask]
+        counts = self.counts[mask]
+        if len(counts):
+            gl.glMultiDrawElements(gl.GL_TRIANGLES, counts, gl.GL_UNSIGNED_INT,
+                                   offsets.ctypes.data_as(ctypes.POINTER(ctypes.c_void_p)), len(counts))
+
+
 class StageRenderer:
     """One EGL context, one draw per material pass and a single readback per batch."""
 
@@ -215,7 +251,9 @@ class StageRenderer:
         self.uniform = {(program, name): gl.glGetUniformLocation(program, name)
                         for program in (self.lit, self.depth)
                         for name in ("vp", "poses", "eye", "light", "fromLight", "shadow")}
-        v, i, self.counts, textures = _geometry(meshes, geoms, self.bodies)
+        boxes = []
+        v, i, self.counts, textures = _geometry(meshes, geoms, self.bodies, boxes)
+        self.culling = OpaqueMeshes(boxes) if boxes else None
         self._upload_textures(textures)
         gl.glBindVertexArray(gl.glGenVertexArrays(1))
         for target, data in ((gl.GL_ARRAY_BUFFER, v), (gl.GL_ELEMENT_ARRAY_BUFFER, i)):
@@ -322,13 +360,17 @@ class StageRenderer:
         gl.glUniform1i(loc[self.lit, "shadow"], 0)
         width, height = self.width, self.height
         tiles = {}
+        vp = projection() @ np.linalg.inv(np.stack(tuple(cameras.values())))
+        if self.culling:
+            visible = self.culling.select(matrices, vp)
         for i, (name, camera) in enumerate(cameras.items()):
             x, y = i % self.columns * width, i // self.columns * height
             gl.glViewport(x, y, width, height)
             tiles[name] = (x, self.size[1] - y - height, x + width, self.size[1] - y)
-            gl.glUniformMatrix4fv(loc[self.lit, "vp"], 1, True, projection() @ np.linalg.inv(camera))
+            gl.glUniformMatrix4fv(loc[self.lit, "vp"], 1, True, vp[i])
             gl.glUniform3fv(loc[self.lit, "eye"], 1, camera[:3, 3])
-            gl.glDrawElements(gl.GL_TRIANGLES, opaque, gl.GL_UNSIGNED_INT, None)
+            if self.culling:
+                self.culling.draw(gl, visible[i])
             if clear:
                 gl.glEnable(gl.GL_BLEND)
                 gl.glEnable(gl.GL_CULL_FACE)
@@ -339,13 +381,13 @@ class StageRenderer:
                 gl.glDisable(gl.GL_BLEND)
 
         gl.glBindFramebuffer(gl.GL_DRAW_FRAMEBUFFER, self.resolved)
-        gl.glBlitFramebuffer(0, 0, *self.size, 0, 0, *self.size, gl.GL_COLOR_BUFFER_BIT, gl.GL_NEAREST)
+        # Flip the atlas during multisample resolve. Each JPEG tile now
+        # has positive row stride and can be passed directly to OpenCV.
+        gl.glBlitFramebuffer(0, 0, *self.size, 0, self.size[1], self.size[0], 0,
+                             gl.GL_COLOR_BUFFER_BIT, gl.GL_NEAREST)
         gl.glBindFramebuffer(gl.GL_READ_FRAMEBUFFER, self.resolved)
-        # Read into one persistent buffer. OpenGL rows start at the
-        # bottom. Flip the view, then encode the original camera rectangles.
         gl.glReadPixels(0, 0, *self.size, gl.GL_BGRA, gl.GL_UNSIGNED_BYTE, self._pixels)
-        atlas = self._pixels[::-1]
-        images = {name: atlas[y:bottom, x:right] for name, (x, y, right, bottom) in tiles.items()}
+        images = {name: self._pixels[y:bottom, x:right] for name, (x, y, right, bottom) in tiles.items()}
         return self.encoder(images, bgra=True)
 
     def close(self):

@@ -10,7 +10,47 @@ import pytest
 from ehsbench import rig
 from ehsbench.arena.realtime import StateReader
 from ehsbench.vr_cameras import LatestFrames
-from ehsbench.vr_render import camera_poses, projection, transforms
+from ehsbench.vr_render import OpaqueMeshes, camera_poses, projection, transforms
+
+
+def test_frustum_culling_rejects_only_fully_hidden_boxes():
+    from itertools import product
+
+    # Compare the fast plane test against all eight transformed corners.
+    # Exercise a rotated body, a camera inside a body, the near plane,
+    # off-axis objects and the real C270 projection.
+    rng = np.random.default_rng(12)
+    bodies = transforms(rng.normal(size=(32, 7)))
+    bodies[0] = np.eye(4)
+    eyes = transforms(rng.normal(size=(4, 7)))
+    eyes[0] = np.eye(4)
+    vp = projection() @ np.linalg.inv(eyes)
+    boxes = [(0, 0, 3, [-1] * 3, [1] * 3),
+             (0, 3, 6, [-.1, -.1, -.0101], [.1, .1, -.009]),
+             (0, 9, 9, [2, 0, -.2], [3, 1, .1])]
+    for i, lower in enumerate(rng.uniform(-1, 1, (128, 3))):
+        boxes.append((i % len(bodies), 18 + 3 * i, 3, lower, lower + rng.random(3) * .3))
+    visible = OpaqueMeshes(boxes).select(bodies, vp)
+    assert visible[0, :3].tolist() == [True, True, False]
+    for i, (body, _, _, lower, upper) in enumerate(boxes):
+        corners = np.array(list(product(*zip(lower, upper))))
+        clip = vp @ bodies[body] @ np.column_stack((corners, np.ones(8))).T
+        distances = np.concatenate([clip[:, 3:4] + sign * clip[:, :3] for sign in (-1, 1)], axis=1)
+        expected = (distances.max(axis=2) >= -1e-4).all(axis=1)
+        np.testing.assert_array_equal(visible[:, i], expected)
+
+
+def test_opaque_draw_preserves_order_and_byte_offsets():
+    calls = []
+
+    def draw(mode, counts, kind, offsets, n):
+        calls.append((mode, counts.tolist(), kind, [offsets[i] or 0 for i in range(n)]))
+
+    gl = SimpleNamespace(glMultiDrawElements=draw, GL_TRIANGLES=4, GL_UNSIGNED_INT=5125)
+    meshes = OpaqueMeshes([(0, first, count, [-1] * 3, [1] * 3) for first, count in [(0, 3), (3, 9), (12, 6)]])
+    meshes.draw(gl, np.zeros(3, dtype=bool))
+    meshes.draw(gl, np.array([True, False, True]))
+    assert calls == [(4, [3, 6], 5125, [0, 48])]
 
 
 def test_camera_layout_and_projection():
