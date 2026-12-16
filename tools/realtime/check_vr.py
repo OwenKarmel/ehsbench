@@ -146,6 +146,9 @@ def run_browser(client):
     rtt = float(os.environ.get("VR_RTT_MS", "0"))
     mbps = float(os.environ.get("VR_DOWN_MBPS", "0"))
     sync = os.environ.get("VR_SYNC_PANELS")
+    cadence = os.environ.get("VR_VIDEO_CADENCE")
+    if cadence not in (None, "0", "1"):
+        raise ValueError("Use VR_VIDEO_CADENCE=1 to enable or 0 to disable")
     gpu = os.environ.get("VR_BROWSER_GPU", "0")
     if gpu not in ("0", "1"):
         raise ValueError("Use VR_BROWSER_GPU=1 for EGL or 0 for software WebGL")
@@ -159,6 +162,7 @@ def run_browser(client):
         url = stack.enter_context(browser_link(client.base_url + "/", rtt, mbps, pauses=client.pauses))
         page = open_browser(stack, url, "cameras", xr_hz=client.rate, eye_size=eye_size, camera_demo=True, timeout=90,
                             hardware=gpu == "1", sync_panels=None if sync is None else sync == "1",
+                            cadence=None if cadence is None else cadence == "1",
                             report=os.environ.get("VR_HEADSET_REPORT") == "1")
         if client.mode == "teleop":
             page.wait_for_function("""task => benchDebug.status?.state === 'ready' &&

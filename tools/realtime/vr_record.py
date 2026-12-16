@@ -37,12 +37,14 @@ def save_frames(directory, label, panels, cameras, report, read_stamp, *, draws=
             rows = csv.writer(trace)
             origin = report.get("browser", {}).get("hostTimeOriginMs")
             rows.writerow(("panel", "stream", "sequence", "delivery", "capture_ms",
-                           "arrival_age_ms", "decoded_age_ms", "draw_age_ms", "confirmed_age_ms", "clock_bias_ms"))
+                           "arrival_age_ms", "decoded_age_ms", "draw_age_ms", "confirmed_age_ms", "clock_bias_ms",
+                           "refresh"))
             for frame in draws:
                 capture = frame["capture"] - frame["clockOffset"]
                 ages = [round(frame[k] - capture, 4) for k in ("arrived", "decoded", "drawn", "confirmed")]
                 rows.writerow((frame["panel"], frame["stream"], frame["sequence"], frame["delivery"],
-                               frame["capture"], *ages, None if origin is None else round(frame["clockOffset"] - origin, 4)))
+                               frame["capture"], *ages, None if origin is None else round(frame["clockOffset"] - origin, 4),
+                               frame.get("refresh")))
             archive.writestr("browser.csv", trace.getvalue())
         if grip is not None:
             # Only the virtual pulse test provides this signal. Keep the
