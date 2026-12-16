@@ -160,7 +160,12 @@ def serve(conn):
         app = launch(gpu)
         view = View(app, *inputs)
         layout = "tiled" if view.tiled else "separate"
-        conn.send((True, f"Isaac RTX on Kit GPU {gpu} ({layout} render products)"))
+        # Kit's graphics index is independent of the process-local CUDA
+        # ordinal. Report the actual readback card as a second check.
+        _, annotation = next(iter(view.products.values()))
+        device = getattr(annotation.get_data(), "device", None)
+        pci = getattr(device, "pci_bus_id", None) or "unverified"
+        conn.send((True, f"Isaac RTX ({layout}, requested Kit GPU {gpu}, CUDA readback {pci})"))
         while True:
             conn.send((True, view.capture(conn.recv())))
     except (EOFError, BrokenPipeError):

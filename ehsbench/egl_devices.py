@@ -67,6 +67,36 @@ def configure():
     return f" (EGL {index}{', ' + location if location else ''})"
 
 
+def _current_index():
+    """Query the device behind the actual current EGL display."""
+    from mujoco.egl import egl_ext as egl
+
+    address = egl.eglGetProcAddress(b"eglQueryDisplayAttribEXT")
+    display = egl.eglGetCurrentDisplay()
+    if not address or not display:
+        return None
+    query = ct.CFUNCTYPE(ct.c_uint, ct.c_void_p, ct.c_int, ct.POINTER(ct.c_void_p))(address)
+    handle = ct.c_void_p()
+    if not query(display, 0x322C, ct.byref(handle)):  # EGL_DEVICE_EXT
+        return None
+    for index, device in enumerate(egl.eglQueryDevicesEXT()):
+        if ct.cast(device, ct.c_void_p).value == handle.value:
+            return index
+    return None
+
+
+def display_device(selected):
+    """Two identical cards have indistinguishable GL_RENDERER strings."""
+    index = _current_index()
+    if index is None:
+        return selected + " (EGL display unverified)"
+    expected = os.environ.get("MUJOCO_EGL_DEVICE_ID")
+    if expected is not None and int(expected) != index:
+        raise RuntimeError(f"Camera context opened on EGL {index}, requested EGL {expected}")
+    location = next((pci or name for i, name, pci in devices() if i == index), "")
+    return f" (active EGL {index}{', ' + location if location else ''})"
+
+
 if __name__ == "__main__":
     for i, name, pci in devices():
         print(f"EGL {i}  {pci}  {name}")

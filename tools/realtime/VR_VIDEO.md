@@ -51,6 +51,12 @@ original 3D spectator during a demo. To see just the camera feeds during both de
 `http://localhost:8442/?view=cameras&demo=cameras&video=1`. The root URL retains the 3D bench. Remove `video=1`
 for normal use without the overlay or timing fences.
 
+Use `http://localhost:8442/?view=cameras&video=1&report=1` to see the actual headset's measurements on the
+leader terminal. Keep moving through several five-second intervals and inspect the JSON lines starting with
+`[vr] video`. They contain scene and input rates, then main, left wrist and right wrist camera metrics.
+The counters cover the reported interval. Percentiles use a rolling history. See
+`docs/VIDEO.md` in the VR bridge for details. No images or hand poses are sent in these reports.
+
 | Option | Default | Effect |
 | --- | --- | --- |
 | `--camera-hz` or `CAMERA_HZ` | 30 | Source sets per second. Zero disables capture. At most one exposure per completed control step |
@@ -58,6 +64,7 @@ for normal use without the overlay or timing fences.
 | `--jpeg-quality` or `JPEG_QUALITY` | 80 | JPEG quality from 1 to 100. Try 70 if the measured link is bandwidth limited |
 | `--renderer stage` | stage | Independent EGL renderer with USD geometry, calibrated poses, textures, lighting and shadows |
 | `--render-device` | EGL default | EGL device number, UUID or full PCI address. An independent Kit worker needs a numeric Kit device |
+| `--rtx-tiled` | off | One render product for all full-resolution views. Requires `--renderer isaac-worker` |
 | `&sync=0` in the URL | camera view aligns | Draw available views independently. The normal camera layout may defer a partial synchronized set by one refresh |
 
 The stage renderer uses rasterized lighting. Use `--renderer isaac` for the live scene's native RTX cameras.
@@ -69,8 +76,31 @@ The two-card launch example assumes the GPU list and the driver's device mapping
 ```bash
 export EHSBENCH_HOST_CACHE="/data/$USER/ehsbench-cache"
 export CUDA_VISIBLE_DEVICES=0
+tools/realtime/docker.sh --preflight
+tools/realtime/docker.sh --render-devices
 tools/realtime/vr-docker.sh --check lift --renderer stage --render-device 0000:82:00.0
 ```
+
+Check for the physics address `0000:41:00` in preflight and `active EGL` with `0000:82:00.0` in the
+camera worker's startup message and the `viewer` field. The latter uses the device attached to the
+current display. A mismatched index raises an error. If this driver cannot identify the active display,
+the log marks it unverified. Confirm placement with `nvidia-smi` while both processes are running.
+
+To evaluate RTX on the second card, first check that Kit and CUDA each enumerate that card as 1.
+Keep `CUDA_VISIBLE_DEVICES=0` in the launching shell. The worker sets its own CUDA visibility.
+The Kit GPU table shows the graphics card. The worker separately reports its CUDA readback PCI
+address, expected to be `00000000:82:00`. A numeric Kit request alone cannot verify graphics placement.
+
+```bash
+tools/realtime/vr-docker.sh --benchmark --task lift_tube --renderer isaac-worker --render-device 1 \
+    --rtx-tiled --check-frames --profile-cameras 120 --require-realtime
+tools/realtime/vr-docker.sh --check lift --browser --renderer isaac-worker --render-device 1 --rtx-tiled
+```
+
+Compare the same task with and without `--rtx-tiled`. The worker updates transforms on a flattened stage
+with the physics timeline stopped. Kit waits for the current render before reading its RGBA pixels.
+The camera prims, intrinsics and view resolution stay the same. Lighting, antialiasing and translucent
+materials can differ from the native live scene. Profile each option on the workstation.
 
 ## Verify the real simulation without a physical headset
 

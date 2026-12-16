@@ -279,12 +279,13 @@ class RtxCameras(_CameraProcess):
 def _serve(conn: Connection):
     renderer = None
     try:
-        from .egl_devices import configure
+        from .egl_devices import configure, display_device
         from .vr_render import StageRenderer
 
         selected = configure()
         args, initial = conn.recv()
         renderer = StageRenderer(*args)
+        selected = display_device(selected)
         renderer.draw(initial)  # Finish shader compilation before the first episode.
         conn.send((True, renderer.device + selected))
         while True:

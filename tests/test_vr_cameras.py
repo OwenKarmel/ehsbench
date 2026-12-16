@@ -156,6 +156,22 @@ def test_match_render_device_by_pci_address_even_when_ordinals_differ(tmp_path):
             select(ambiguous, devices)
 
 
+def test_egl_verifies_the_active_display_on_identical_cards(monkeypatch):
+    from ehsbench import egl_devices as egl
+
+    monkeypatch.setattr(egl, "devices", lambda: [(2, "GPU-A", "0000:41:00.0"), (0, "GPU-B", "0000:82:00.0")])
+    monkeypatch.setenv("EHSBENCH_RENDER_GPU", "0000:82:00.0")
+    monkeypatch.delenv("MUJOCO_EGL_DEVICE_ID", raising=False)
+    requested = egl.configure()
+    monkeypatch.setattr(egl, "_current_index", lambda: 0)
+    assert egl.display_device(requested) == " (active EGL 0, 0000:82:00.0)"
+    monkeypatch.setattr(egl, "_current_index", lambda: 2)
+    with pytest.raises(RuntimeError, match="opened on EGL 2, requested EGL 0"):
+        egl.display_device(requested)
+    monkeypatch.setattr(egl, "_current_index", lambda: None)
+    assert "unverified" in egl.display_device(requested)
+
+
 @pytest.mark.parametrize("realtime, batch_capable", [(False, True), (True, True), (True, False)])
 def test_native_snapshots_survive_sensor_reuse(realtime, batch_capable):
     torch = pytest.importorskip("torch")
