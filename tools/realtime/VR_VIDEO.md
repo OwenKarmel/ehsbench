@@ -127,7 +127,7 @@ IK, ROS control path, ordinary follower and task score. It requires a measured 1
 does not use image perception. During demo and switch checks the browser observes the live policy.
 
 The `latency` check starts the browser automatically. With both hands held steady it closes and reopens
-both grippers 24 times. The 1.337 s spacing samples different phases of the 30 Hz and 50 Hz loops. The
+both grippers 24 times. The 1.719 s spacing samples different phases of the 30 Hz and 50 Hz loops. The
 ordinary controller button ends this probe by discarding the trial. No object lift is expected. Each pulse
 must have a separate baseline and its own measured command, joint motion and confirmed right wrist view.
 For this test only, `--save-frames` includes `gripper.csv` with the synthetic right gripper target and

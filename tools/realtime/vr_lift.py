@@ -69,7 +69,7 @@ class GripPulses:
 
     count = 24
     start = 1.35
-    period = 1.337  # Let the fingers settle, then sample a new phase of both clocks.
+    period = 1.719  # Let the fingers settle, then sample a new phase of both clocks.
     end = start + count * period
     duration = int(end) + 4
 
@@ -77,7 +77,7 @@ class GripPulses:
         # Anchor first. Reopen fully and leave time to settle before the
         # baseline for the next pulse. Hold the stick button to end the test.
         phase = (seconds - self.start) % self.period if self.start <= seconds < self.end else self.period
-        stick = 1. if phase < .22 else -1. if .30 <= phase < .63 else 0.
+        stick = 1. if phase < .32 else -1. if .42 <= phase < .89 else 0.
         return {
             side: controller([.16, sign * .30, .27], squeeze=.6 < seconds < self.end, stick_y=stick,
                              stick=side == "right" and self.end + .1 <= seconds < self.end + 2.2)
