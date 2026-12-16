@@ -5,7 +5,7 @@ root=/work/ehsbench
 jazzy=/isaac-sim/exts/isaacsim.ros2.core/jazzy
 export ROS_DISTRO=jazzy RMW_IMPLEMENTATION=rmw_fastrtps_cpp
 export AMENT_PREFIX_PATH="$jazzy${AMENT_PREFIX_PATH:+:$AMENT_PREFIX_PATH}"
-export PYTHONPATH="/work/isaac-camera-streams:$jazzy/rclpy:$root:/work/vrlb:/opt/mrrobo:$root/.cache/vr-python${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="/work/isaac-sim-accelerator:/work/isaac-camera-streams:$jazzy/rclpy:$root:/work/vrlb:/opt/mrrobo:$root/.cache/vr-python${PYTHONPATH:+:$PYTHONPATH}"
 export LD_LIBRARY_PATH="$jazzy/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 cd "$root"
 camera_hz="${CAMERA_HZ:-30}"
