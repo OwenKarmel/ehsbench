@@ -142,7 +142,8 @@ def run_browser(client):
     with ExitStack() as stack:
         url = stack.enter_context(browser_link(client.base_url + "/", rtt, mbps))
         page = open_browser(stack, url, "cameras", xr_hz=client.rate, eye_size=eye_size, camera_demo=True, timeout=90,
-                            hardware=gpu == "1", sync_panels=None if sync is None else sync == "1")
+                            hardware=gpu == "1", sync_panels=None if sync is None else sync == "1",
+                            report=os.environ.get("VR_HEADSET_REPORT") == "1")
         if client.mode == "teleop":
             page.wait_for_function("""task => benchDebug.status?.state === 'ready' &&
                 benchDebug.status.mode === 'teleop' && benchDebug.status.task === task &&
