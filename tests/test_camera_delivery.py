@@ -178,6 +178,17 @@ def test_frame_archive_preserves_exact_received_bytes_and_cannot_replace_a_file(
         assert [archive.read(r["path"]) for r in rows] == [b"EXIF", b"JPEG"]
         assert rows[1]["camera"] == "left_wrist" and rows[1]["client_received_ns"] == "55555"
         assert json.loads(archive.read("metrics.json")) == {"task": "lift_tube"}
+        assert "browser.csv" not in archive.namelist()
+    # A browser may receive an exposure the separate observer missed.
+    event = dict(panel=1, stream=74, sequence=99, delivery=5, capture=123401.5, clockOffset=123300.,
+                 arrived=106.5, decoded=110., drawn=116., confirmed=127.25)
+    path = save_frames(tmp_path, "browser", *args, draws=[event])
+    with zipfile.ZipFile(path) as archive:
+        rows = list(csv.DictReader(archive.read("browser.csv").decode().splitlines()))
+        assert len(rows) == 1 and rows[0]["sequence"] == "99"
+        assert [float(rows[0][s + "_age_ms"]) for s in ("arrival", "decoded", "draw", "confirmed")] == [
+            5, 8.5, 14.5, 25.75,
+        ]
     with pytest.raises(FileExistsError):
         save_frames(tmp_path, "test-1", *args)
     with pytest.raises(ValueError):

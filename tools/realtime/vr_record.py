@@ -8,7 +8,7 @@ import re
 import zipfile
 
 
-def save_frames(directory, label, panels, cameras, report, read_stamp):
+def save_frames(directory, label, panels, cameras, report, read_stamp, *, draws=None):
     """Write once. No re-encoding, controller trace or live recording hook."""
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", label):
         raise ValueError("Choose a short filename without path components")
@@ -29,5 +29,19 @@ def save_frames(directory, label, panels, cameras, report, read_stamp):
                 writer.writerow((path, panel, names.get(tag.stream, ""), tag.stream, tag.sequence, tag.delivery,
                                  tag.captured_ns, tag.ready_ns, tag.received_ns, tag.forwarded_ns, end, len(jpeg)))
         archive.writestr("index.csv", index.getvalue())
+        if draws is not None:
+            # The browser and the protocol observer are independent clients.
+            # Preserve unmatched exposures on both sides. Compare by camera
+            # stream and source sequence, never by position in the archive.
+            trace = io.StringIO()
+            rows = csv.writer(trace)
+            rows.writerow(("panel", "stream", "sequence", "delivery", "capture_ms",
+                           "arrival_age_ms", "decoded_age_ms", "draw_age_ms", "confirmed_age_ms"))
+            for frame in draws:
+                capture = frame["capture"] - frame["clockOffset"]
+                ages = [round(frame[k] - capture, 4) for k in ("arrived", "decoded", "drawn", "confirmed")]
+                rows.writerow((frame["panel"], frame["stream"], frame["sequence"], frame["delivery"],
+                               frame["capture"], *ages))
+            archive.writestr("browser.csv", trace.getvalue())
         archive.writestr("metrics.json", json.dumps(report, sort_keys=True, indent=2))
     return output

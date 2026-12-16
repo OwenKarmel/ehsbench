@@ -126,8 +126,10 @@ interval uses the browser clock at both ends. Completion includes polling delay.
 the headset compositor and scanout require separate hardware validation.
 
 Use `--save-frames NAME` only in a check. After timing it writes `vr-check/NAME.zip` under the host cache with
-the received JPEGs, a per-image `index.csv` and `metrics.json`. Use a new name for every run. This archive records
-the observer's WebSocket packets. Browser draws have their own counters. No live operator recording is enabled.
+the received JPEGs, a per-image `index.csv` and `metrics.json`. With `--browser`, `browser.csv` records age at
+browser receipt, decode, draw submission and WebGL completion for each confirmed image. Join on
+`panel,stream,sequence` to compare with the separate packet observer. One observer may have joined later
+or dropped different images. Use a new name for every run. No live operator recording is enabled.
 
 ## Check simulation headroom
 

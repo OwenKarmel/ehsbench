@@ -143,21 +143,18 @@ def run_browser(client):
                 benchDebug.status.mode === 'teleop' && benchDebug.status.task === task &&
                 benchDebug.armVisuals.length === 2""", arg=client.task)
             wait_for_video(page)
-            if client.gesture:
-                page.evaluate("""() => {
-                    window.probe.wrist = [];
-                    benchDebug.onVideoFrame = frame => {
-                      if (frame.panel === 2 && probe.closeAt && probe.wrist.length < 90) probe.wrist.push(frame);
-                    };
-                }""")
             hz, duration = 240, 23 if client.gesture else 10
             track = [client.hands(i / hz) for i in range(hz * duration)]
             page.evaluate("track => { window.probe.track = track; }", dict(hz=hz, samples=track))
-        report = observe(page, episode=True, seconds=None, timeout=480)
+        report = observe(page, episode=True, seconds=None, timeout=480,
+                         trace=bool(client.gesture or os.environ.get("VR_SAVE_FRAMES")))
+        events = report.pop("frameEvents", None)
         if client.gesture:
-            report["onset"] = page.evaluate("({stick: probe.closeAt, frames: probe.wrist})")
+            stick = page.evaluate("probe.closeAt")
+            report["onset"] = dict(stick=stick, frames=[e for e in events if e["panel"] == 2 and
+                                                        stick is not None and e["confirmed"] >= stick])
         report.update(simulated_xr=True, eye_size=eye_size, target_hz=client.rate, rtt_ms=rtt, down_mbps=mbps)
-        return report
+        return report, events
 
 
 def gaps(times):
@@ -215,7 +212,7 @@ def main(check_mode, camera_hz=30.):
                                  lambda msg: commands.append(grip_sample(msg)), common.sensor_qos())
     client = Client(url, mode, task, switch, gesture, browser)
     workers = ExitStack()
-    browser_run = browser_report = None
+    browser_run = browser_report = browser_draws = None
     cameras = {name: [] for name in ("top", "left_wrist", "right_wrist", "side")}
 
     def camera_message(msg):
@@ -263,7 +260,7 @@ def main(check_mode, camera_hz=30.):
         check(not client.menu and status.get("task") == client.task and status.get("mode") == mode,
               "The follower did not enter the requested scene and mode")
         if browser_run:
-            browser_report = browser_run.result(timeout=10)
+            browser_report, browser_draws = browser_run.result(timeout=10)
         mesh = json.loads(fetch(url, "/scene.json"))
         check(len(fetch(url, "/scene.bin")) == mesh["binaryBytes"], "Incomplete headset geometry")
     finally:
@@ -347,7 +344,8 @@ def main(check_mode, camera_hz=30.):
     if label := os.environ.get("VR_SAVE_FRAMES"):
         from vr_record import save_frames
 
-        output = save_frames(".cache/vr-check", label, client.panels, cameras, report, read_stamp)
+        output = save_frames(".cache/vr-check", label, client.panels, cameras, report, read_stamp,
+                             draws=browser_draws)
         print(f"Saved original WebSocket camera frames to {output}", flush=True)
     if "physics_steps" in source:
         check(source["physics_steps"] == 8 * source["steps"] and math.isclose(source["physics_dt"], 1/240, rel_tol=1e-6),
