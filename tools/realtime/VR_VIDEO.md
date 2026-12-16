@@ -54,6 +54,12 @@ original 3D spectator during a demo. To see just the camera feeds during both de
 `http://localhost:8442/?view=cameras&demo=cameras&video=1`. The root URL retains the 3D bench. Remove `video=1`
 for normal use without the overlay or timing fences.
 
+For a close view of the fingers try
+`http://localhost:8442/?view=cameras&demo=cameras&layout=wrists&hz=90&video=1&report=1`.
+The two wrist images sit under the external image in VR. Each 4:3 wrist view has 2.15 times
+the original width and height. The client displays the same full camera frames. Select
+**Bring here** to recenter them. Omit `layout=wrists` for a single row.
+
 Try `http://localhost:8442/?view=cameras&demo=cameras&hz=90&video=1&report=1` to request a 90 Hz
 session while recording headset statistics. Each 30 FPS image can then span three refreshes.
 Leave out `hz` to use the headset default or try `&hz=72` if 90 Hz is too demanding. Unsupported
@@ -89,6 +95,7 @@ Use 72 for a 72 Hz session. The checker examines every fully running interval. I
 | `--rtx-cuda-pci` | match the numeric Kit index | Select the independent RTX worker's CUDA device by PCI address and check the image buffer's GPU UUID |
 | `&sync=0` in the URL | camera view aligns | Draw independently. The normal layout can defer a partial set one refresh per new matching view, at most twice |
 | `&cadence=0` in the URL | camera view smooths | Turn off the one-refresh hold for early sets at 90 Hz |
+| `&layout=wrists` in the URL | one row | Enlarge the wrist panels during immersive camera sessions. The desktop and bench retain the row |
 
 For a constrained link, try `--jpeg-mbps 10.5` on a 16 Mbit/s downlink. Set this below the measured link
 capacity to leave space for the other traffic and short bursts. The encoder measures the two wrists plus
@@ -238,6 +245,7 @@ four seconds after the first running status. The uplink and separate observer st
 `first_completion_ms` measures time to any completed image and `first_new_exposure_ms` measures time to
 one captured after resumption. Also check `maxOldestVisibleMs` for the worst age of a held frame.
 Use `VR_HEADSET_REPORT=1` in a browser check to include the video overlay and send reports to the host.
+Use `VR_WRIST_LAYOUT=1` in the same check or `--wrist-layout` with `--video-bench --xr` to test the larger panels.
 Use `VR_INPUT_HZ=90` to exercise three-refresh scheduling. Compare with `VR_VIDEO_CADENCE=0` to
 disable that hold. The CPU benchmark accepts `--cadence` and `--no-cadence` with `--input-hz 90 --xr`.
 The report includes `cadenceWaits`.

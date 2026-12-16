@@ -147,6 +147,9 @@ def run_browser(client):
     mbps = float(os.environ.get("VR_DOWN_MBPS", "0"))
     sync = os.environ.get("VR_SYNC_PANELS")
     cadence = os.environ.get("VR_VIDEO_CADENCE")
+    wrist_layout = os.environ.get("VR_WRIST_LAYOUT", "0")
+    if wrist_layout not in ("0", "1"):
+        raise ValueError("Use VR_WRIST_LAYOUT=1 to enlarge wrists or 0 for a single row")
     if cadence not in (None, "0", "1"):
         raise ValueError("Use VR_VIDEO_CADENCE=1 to enable or 0 to disable")
     gpu = os.environ.get("VR_BROWSER_GPU", "0")
@@ -163,6 +166,7 @@ def run_browser(client):
         page = open_browser(stack, url, "cameras", xr_hz=client.rate, eye_size=eye_size, camera_demo=True, timeout=90,
                             hardware=gpu == "1", sync_panels=None if sync is None else sync == "1",
                             cadence=None if cadence is None else cadence == "1",
+                            wrist_layout=wrist_layout == "1",
                             report=os.environ.get("VR_HEADSET_REPORT") == "1")
         if client.mode == "teleop":
             page.wait_for_function("""task => benchDebug.status?.state === 'ready' &&
@@ -188,7 +192,8 @@ def run_browser(client):
             if hasattr(client.gesture, "bias_mm"):
                 report["alignment"] = page.evaluate("probe.track.result")
                 report["alignment"]["biasMm"] = client.gesture.bias_mm
-        report.update(simulated_xr=True, eye_size=eye_size, target_hz=client.rate, rtt_ms=rtt, down_mbps=mbps)
+        report.update(simulated_xr=True, eye_size=eye_size, target_hz=client.rate, rtt_ms=rtt, down_mbps=mbps,
+                      wrist_layout=wrist_layout == "1")
         return report, events
 
 
