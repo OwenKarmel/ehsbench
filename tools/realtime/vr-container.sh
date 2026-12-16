@@ -8,10 +8,13 @@ export AMENT_PREFIX_PATH="$jazzy${AMENT_PREFIX_PATH:+:$AMENT_PREFIX_PATH}"
 export PYTHONPATH="$jazzy/rclpy:$root:/work/vrlb:/opt/mrrobo:$root/.cache/vr-python${PYTHONPATH:+:$PYTHONPATH}"
 export LD_LIBRARY_PATH="$jazzy/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 cd "$root"
+camera_hz="${CAMERA_HZ:-30}"
+stream_fps="${STREAM_FPS:-30}"
+quality="${JPEG_QUALITY:-80}"
 lab=("$root/tools/realtime/run.sh" "$ISAACLAB_PATH/isaaclab.sh" -p -m)
 if [[ ${1:-} == --benchmark ]]; then
     shift
-    exec "${lab[@]}" ehsbench.arena.benchmark_vr "$@"
+    exec "${lab[@]}" ehsbench.arena.benchmark_vr --camera-hz "$camera_hz" --jpeg-quality "$quality" "$@"
 fi
 test_mode=
 if [[ ${1:-} == --check ]]; then
@@ -21,29 +24,51 @@ if [[ ${1:-} == --check ]]; then
         test_mode=$1
         shift
     fi
-    usage() {
-        echo "Usage: vr-docker.sh --check [teleop|demo|switch|lift] [--renderer NAME] [--render-device DEVICE] [--camera-hz HZ]" >&2
-        exit 2
-    }
+fi
+usage() {
+    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N]" >&2
+    exit 2
+}
+# Split leader and sensor options. All other live options go to the follower.
+options=()
+task=lift_tube
+while (($#)); do
+    case "$1" in
+        --camera-hz|--stream-fps|--jpeg-quality|--renderer|--render-device|--task)
+            [[ $# -ge 2 ]] || usage
+            case "$1" in
+                --camera-hz) camera_hz=$2 ;;
+                --stream-fps) stream_fps=$2 ;;
+                --jpeg-quality) quality=$2 ;;
+                --task) task=$2 ;;
+                *) options+=("$1" "$2") ;;
+            esac
+            shift 2 ;;
+        --camera-hz=*) camera_hz=${1#*=}; shift ;;
+        --stream-fps=*) stream_fps=${1#*=}; shift ;;
+        --jpeg-quality=*) quality=${1#*=}; shift ;;
+        --task=*) task=${1#*=}; shift ;;
+        *)
+            [[ -z $test_mode ]] || usage
+            options+=("$1")
+            shift ;;
+    esac
+done
+set -- --task "$task" "${options[@]}"
+if [[ -n $test_mode ]]; then
     case "$test_mode" in teleop|demo|switch|lift) ;; *) usage ;; esac
-    render_options=()
-    check_hz=8
-    while (($#)); do
-        [[ $# -ge 2 && ( $1 == --renderer || $1 == --render-device || $1 == --camera-hz ) ]] || usage
-        if [[ $1 == --camera-hz ]]; then check_hz=$2; fi
-        render_options+=("$1" "$2")
-        shift 2
-    done
     VR_HOST=127.0.0.1
     if [[ $test_mode == switch ]]; then
         # Each menu action advances the episode number before the lift.
-        set -- --mode teleop --task lift_tube --max-episodes 3
+        [[ $task == lift_tube ]] || usage
+        set -- "$@" --mode teleop --max-episodes 3
     elif [[ $test_mode == lift ]]; then
-        set -- --mode teleop --task lift_tube --max-episodes 1
+        [[ $task == lift_tube ]] || usage
+        set -- "$@" --mode teleop --max-episodes 1
     else
-        set -- --mode "$test_mode" --task lift_tube --max-episodes 1
+        set -- "$@" --mode "$test_mode" --max-episodes 1
     fi
-    set -- "$@" "${render_options[@]}"
+    export CAMERA_HZ="$camera_hz" STREAM_FPS="$stream_fps" VR_CHECK_TASK="$task"
 fi
 python tools/realtime/preflight.py
 # The Jazzy library directory contains a different libcrypto from the one
@@ -62,9 +87,10 @@ done
 # Only the simulator process loads the CUDA adapter. The leader has no
 # hardware follower or motor interface and uses this container's ROS domain.
 python -m vr_leader_bench.ros.leader --host "$VR_HOST" --vr-port "$VR_PORT" \
-    --vr-local-port "$VR_LOCAL_PORT" --robot b601rs "${camera_args[@]}" &
+    --vr-local-port "$VR_LOCAL_PORT" --robot b601rs --stream-fps "$stream_fps" "${camera_args[@]}" &
 leader=$!
-"${lab[@]}" ehsbench.vr_follower --renderer stage --arm both --seed 0 "$@" &
+"${lab[@]}" ehsbench.vr_follower --renderer stage --arm both --seed 0 \
+    --camera-hz "$camera_hz" --jpeg-quality "$quality" "$@" &
 follower=$!
 children=("$leader" "$follower")
 cleanup() {
@@ -75,7 +101,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 if [[ -n $test_mode ]]; then
-    python tools/realtime/check_vr.py "$test_mode" "$check_hz" &
+    python tools/realtime/check_vr.py "$test_mode" "$camera_hz" &
     client=$!
     children+=("$client")
     wait -n -p done_pid "${children[@]}"
