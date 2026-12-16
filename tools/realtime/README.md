@@ -89,6 +89,16 @@ The first command runs the stock simulator in a fresh process. New traces includ
 
 The same comparison works with the default moving-arm commands. Pass the same `--task` and `--seed` on both sides. For example, use `--seed 3 --steps 120` on the baseline and `--seed 3` on the replay. The saved action count determines replay length.
 
+### Drive a registered Isaac Lab robot
+
+The Lab harness runs one manager-based environment with a flat continuous action space on the Isaac Sim PhysX backend. It applies a repeatable command to every channel for 180 control ticks. Each substep captures the robot, rigid objects, joint wrenches and any contact sensors already in the scene. Each tick also checks the reward, termination and timeout, including automatic resets. Use the same task, seed and step count for both processes. The headline factor includes the first tick, including lazy GPU initialization. The report also shows the rate after that tick and the number of automatic resets during tracing. This tests simulation equivalence and throughput. It does not score a trained policy.
+
+```bash
+tools/realtime/docker.sh --baseline --lab-task Isaac-Reach-UR10 --save .cache/ur10.npz
+tools/realtime/docker.sh --lab-task Isaac-Reach-UR10 --reference .cache/ur10.npz
+tools/realtime/docker.sh --lab-task Isaac-Reach-UR10 --require-realtime
+```
+
 ## Check an official DROID Harbor policy
 
 The wrapper accepts the task directory name under `$MRROBO/harbor/droid`. Use a fresh output directory under `.cache` each time. Both processes run the policy against live observations. The harness records actions for comparison only. It checks the two original 256×256 camera streams, the saved frame identities, the physics clock, policy outcomes and the final score. Supplying `--placement-seed` also pins Arena's initial layout pool before the episode reset.

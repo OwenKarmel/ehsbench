@@ -36,14 +36,22 @@ if [[ ${1:-} == --test-kernels ]]; then
 fi
 source "$root/tools/realtime/runtime-cache.sh"
 args+=("${runtime_mounts[@]}")
-cmd=(tools/realtime/run.sh /bin/bash)
+prefix=(tools/realtime/run.sh)
 if [[ ${1:-} == --baseline ]]; then
     shift
-    cmd=(/bin/bash)
+    prefix=()
+fi
+module=ehsbench.arena.benchmark
+if [[ ${1:-} == --lab-task ]]; then
+    shift
+    module=ehsbench.arena.benchmark_lab
+fi
+cmd=("${prefix[@]}" /bin/bash -c 'exec "$ISAACLAB_PATH/isaaclab.sh" -p -m "$@"' bash "$module")
+if [[ $module == ehsbench.arena.benchmark_lab && ${#prefix[@]} -gt 0 ]]; then
+    cmd=("${prefix[@]}" --lab -m "$module")
 fi
 exec docker run "${args[@]}" --entrypoint "${cmd[0]}" \
     -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e OMP_NUM_THREADS=1 \
     -e OMNI_KIT_ACCEPT_EULA -e OMNI_KIT_ALLOW_ROOT=1 -e OMNI_KIT_DISABLE_CREDENTIALS=1 \
     -e OMNICLIENT_NOHUB=1 -e PYTHONUNBUFFERED=1 "$image" \
-    "${cmd[@]:1}" \
-    -c 'exec "$ISAACLAB_PATH/isaaclab.sh" -p -m ehsbench.arena.benchmark "$@"' bash "$@"
+    "${cmd[@]:1}" "$@"
