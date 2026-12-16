@@ -152,6 +152,7 @@ def test_docker_check_uses_isolated_network_external_cache_and_named_browser_tar
     result = subprocess.run(command, check=True, env=env, capture_output=True, text=True).stdout.splitlines()
     assert result[result.index("--network") + 1] == "bridge" and "--publish" not in result
     assert result[result.index("--name") + 1] == "vr-probe"
+    assert "VR_STALL_MS" in result
     assert (tmp_path / ".cache").is_dir() and f"{tmp_path}/cache:/work/ehsbench/.cache" in result
     assert result[-len(args):] == args
     bench = [command[0], "--video-bench", "--xr", "--rates", "8", "30"]
@@ -166,6 +167,21 @@ def test_docker_check_uses_isolated_network_external_cache_and_named_browser_tar
     policy = subprocess.run([command[0], "--check-policy", "trace.npz"], env=dict(env, VRLB="missing"),
                             capture_output=True, text=True, check=True).stdout.splitlines()
     assert "--gpus" not in policy and policy[-1] == "trace.npz"
+
+
+def test_downlink_recovery_times_new_exposures_and_counts_old_arrivals():
+    from ehsbench.arena.timing import video_recovery
+
+    # Every browser time is relative to 1000 ms. The downlink pause spans
+    # host times 1100 to 1300. One old frame and one mid-pause capture
+    # arrive before the first genuinely new exposure.
+    rows = [dict(panel=p, capture=stamp, arrived=at, confirmed=at + 8 + p)
+            for p in range(3) for stamp, at in ((1050, 80), (1083, 304), (1280, 317), (1310, 338))]
+    stats = video_recovery(rows, 1000, 1100, 200)
+    assert stats["panels"] == [dict(first_completion_ms=12 + p, first_new_exposure_ms=46 + p,
+                                     completion_gap_ms=224, pre_pause_images_shown=1) for p in range(3)]
+    with pytest.raises(ValueError, match="panel 2"):
+        video_recovery(rows[:-1], 1000, 1100, 200)
 
 
 def test_renderer_profile_only_replays_distinct_poses_after_live_delivery():

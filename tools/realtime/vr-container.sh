@@ -96,6 +96,7 @@ done
 set -- --task "$task" "${options[@]}"
 if [[ -n $test_mode ]]; then
     case "$test_mode" in teleop|demo|switch|lift) ;; latency|visual) browser=1 ;; *) usage ;; esac
+    if [[ ${VR_STALL_MS:-0} != 0 ]]; then browser=1; fi
     VR_HOST=127.0.0.1
     if [[ $test_mode == switch ]]; then
         # Each menu action advances the episode number before the lift.

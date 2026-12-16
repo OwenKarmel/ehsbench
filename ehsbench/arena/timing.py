@@ -68,6 +68,29 @@ def host_video_age(events, time_origin_ms):
     return result
 
 
+def video_recovery(events, origin_ms, start_ms, duration_ms):
+    """Observed completions around a loopback downlink pause, on the shared host clock.
+
+    Count only confirmed images. A picture taken during the interruption
+    can still be current at recovery. Also time the first new exposure
+    captured after traffic resumes, independently of any latency threshold.
+    """
+    end_ms = start_ms + duration_ms
+    panels = []
+    for index in range(3):
+        rows = [e for e in events if e["panel"] == index]
+        before = [e for e in rows if e["arrived"] + origin_ms < start_ms]
+        after = [e for e in rows if e["arrived"] + origin_ms >= end_ms]
+        fresh = next((e for e in after if e["capture"] >= end_ms), None)
+        if not before or fresh is None:
+            raise ValueError(f"No verified images spanning the downlink pause on panel {index}")
+        panels.append(dict(first_completion_ms=after[0]["confirmed"] + origin_ms - end_ms,
+                           first_new_exposure_ms=fresh["confirmed"] + origin_ms - end_ms,
+                           completion_gap_ms=after[0]["confirmed"] - before[-1]["confirmed"],
+                           pre_pause_images_shown=sum(e["capture"] < start_ms for e in after)))
+    return dict(start_ms=start_ms, duration_ms=duration_ms, panels=panels)
+
+
 def tick_metrics(intervals, period: float) -> dict:
     """Compute throughput statistics and how much work a fixed-rate input could queue.
 

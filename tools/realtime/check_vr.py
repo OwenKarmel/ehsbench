@@ -24,6 +24,7 @@ from websockets.exceptions import ConnectionClosed
 
 from ehsbench.arena.timing import (
     CameraImages, active_camera_span, confirmed_pixels, grip_response, grip_trials, host_video_age, jpeg_delays, ros_camera_rates,
+    video_recovery,
 )
 from vr_leader_bench.fake_headset import FakeHeadset, controller, fetch
 from vr_leader_bench.ros import common
@@ -53,6 +54,9 @@ class Client(FakeHeadset):
         self.menu = [{"task": "lift_bottle"}, {"mode": "demo"}] if switch else []
         self.task = "lift_bottle" if switch else task
         self.start_at = self.first = self.end = None
+        self.pause_ms = float(os.environ.get("VR_STALL_MS", "0")) if browser else 0.
+        self.pause_at_ms = None
+        self.pauses = []
         self.panels = {}
         self.state_times = []
         self.input_times = []
@@ -101,6 +105,12 @@ class Client(FakeHeadset):
                         self.start_at = monotonic()
                     if v["state"] == "running" and self.first is None:
                         self.first = monotonic()
+                        if self.pause_ms:
+                            # Arm only on this task's running status, after
+                            # any scene or mode changes. Leave the uplink alone.
+                            self.pause_at_ms = time_ns() / 1e6 + 4000
+                            start = self.first + 4
+                            self.pauses.append((start, start + self.pause_ms / 1000))
                     if v["state"] == "result" and self.first is not None:
                         self.end = monotonic()
                         self.end_ms = time_ns() / 1e6
@@ -143,8 +153,10 @@ def run_browser(client):
         raise ValueError("Invalid simulated headset dimensions or refresh rate")
     if sync not in (None, "0", "1") or not (0 <= rtt < math.inf and 0 <= mbps < math.inf):
         raise ValueError("Invalid VR_SYNC_PANELS, VR_RTT_MS or VR_DOWN_MBPS")
+    if client.pause_ms and not (0 < client.pause_ms <= 1000 and mbps > 0):
+        raise ValueError("Use VR_STALL_MS between 0 and 1000 with positive VR_DOWN_MBPS")
     with ExitStack() as stack:
-        url = stack.enter_context(browser_link(client.base_url + "/", rtt, mbps))
+        url = stack.enter_context(browser_link(client.base_url + "/", rtt, mbps, pauses=client.pauses))
         page = open_browser(stack, url, "cameras", xr_hz=client.rate, eye_size=eye_size, camera_demo=True, timeout=90,
                             hardware=gpu == "1", sync_panels=None if sync is None else sync == "1",
                             report=os.environ.get("VR_HEADSET_REPORT") == "1")
@@ -163,6 +175,10 @@ def run_browser(client):
             page.evaluate(f"text => ({script})(JSON.parse(text))", json.dumps(dict(hz=hz, samples=track), allow_nan=False))
         report = observe(page, episode=True, seconds=None, timeout=480, trace=True)
         events = report.pop("frameEvents")
+        if client.pause_ms:
+            check(client.pause_at_ms is not None, "No active episode for the browser downlink pause")
+            report["downlink_pause"] = video_recovery(events, report["hostTimeOriginMs"],
+                                                     client.pause_at_ms, client.pause_ms)
         if client.gesture:
             report["closures"] = page.evaluate("probe.track.closures ?? []")
             if hasattr(client.gesture, "bias_mm"):
