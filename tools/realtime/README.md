@@ -1,5 +1,7 @@
 # Real-time Isaac Sim control and validation
 
+See the [updated B601-RS measurements and file list](B601RS_RESULTS.md) for the coupled gripper, wrist stop and calibrated reset. Earlier performance results predate those changes.
+
 The [30 FPS camera results](VR_CAMERA_RESULTS.md) cover the six live manipulation tasks, ROS 2, stereo WebXR, hands moving under simulated controller input and tests under constrained bandwidth.
 
 Use the opt-in launchers from the repository root. The adapter targets one simulated environment in the pinned Arena image. EHSBench uses two B601-RS arms, 30 Hz control, eight 1/240 s physics steps per action, 192 position iterations and one velocity iteration. The DROID Harbor tasks use their own controller and physics settings. Neither benchmark drops physics steps to catch up.
@@ -41,11 +43,11 @@ export OMNI_KIT_ACCEPT_EULA=YES
 tools/realtime/docker.sh --scripted --pace --require-realtime
 ```
 
-With no task options this exercises both arms for 300 control ticks. The scripted command above must lift the tube on tick 286. Measured time excludes startup, reset and settling. Unpaced runs measure throughput. With `--pace` the benchmark sleeps when ahead and checks whether cumulative lag ever exceeds one control period. Averages above 1× can coexist with late ticks. The report estimates how much work would queue if new commands arrived at fixed intervals. Read `max_backlog_ms` for the worst delay and `backlog_tick` for the first tick with that delay, counting from one. A fast tick can catch up with earlier delays. It cannot bank time for future inputs. Use `max_lag_ms` in paced runs to see actual lateness including OS scheduling.
+With no task options this exercises both arms for 300 control ticks. The scripted command above replays the full fixture and must lift the tube on its final tick. Measured time excludes startup, reset and settling. Unpaced runs measure throughput. With `--pace` the benchmark sleeps when ahead and checks whether cumulative lag ever exceeds one control period. Averages above 1× can coexist with late ticks. The report estimates how much work would queue if new commands arrived at fixed intervals. Read `max_backlog_ms` for the worst delay and `backlog_tick` for the first tick with that delay, counting from one. A fast tick can catch up with earlier delays. It cannot bank time for future inputs. Use `max_lag_ms` in paced runs to see actual lateness including OS scheduling.
 
 ## Try the simulated robot in the headset
 
-Use the [camera setup and timing guide](VR_VIDEO.md) for camera-based operation, synthetic CPU tests and the stereo Chromium check. The container runs the WebXR server, the ROS 2 Jazzy leader and the simulated two-arm follower. Set `VRLB` to the matching spectator-enabled `vr-leader-bench` with independent video publication and per-image timestamps. Set `MRROBO` to the EHSBench policy checkout. The first use installs supplemental Python packages in the host cache. Run `tools/realtime/vr-docker.sh --prepare` to install those packages in advance.
+Use the [camera setup and timing guide](VR_VIDEO.md) for camera-based operation, synthetic CPU tests and the stereo Chromium check. The container runs the WebXR server, the ROS 2 Jazzy leader and the simulated two-arm follower. Set `VRLB` to the matching spectator-enabled `vr-leader-bench` with the `--require-follower` flag, independent video publication and per-image timestamps. Set `MRROBO` to the EHSBench policy checkout. The first use installs supplemental Python packages in the host cache. Run `tools/realtime/vr-docker.sh --prepare` to install those packages in advance.
 
 ```bash
 tools/realtime/vr-docker.sh --mode demo --task lift_tube
@@ -121,9 +123,42 @@ This splits the stage views from physics. The physics of one environment stays o
 
 To try the separate Kit renderer, check Kit’s GPU list against the PCI addresses first. If Kit assigns the second card index 1, use `--renderer isaac-worker --render-device 1 --rtx-cuda-pci 0000:82:00.0`. The worker requests that Kit device and checks the CUDA readback card by UUID. Try `--rtx-tiled` to share a render product across all four cameras. Follow the [camera placement checks](VR_VIDEO.md#operate-the-robot) and confirm both processes with `nvidia-smi`. The two-card path still needs hardware validation.
 
+## Check the B601-RS arms
+
+Reset uses the calibrated pose on both arms. All six angles and the gripper travel are zero. The downward
+pose in `robot.READY` is a secondary IK seed. The two roles are independent.
+
+The [Seeed B601-RS guide](https://github.com/Seeed-Studio/wiki-documents/blob/docusaurus-version/sites/en/docs/Robotics/Robot_Kits/reBot_Arm/B601_RS/reBot_Arm_B601_RS_isaacsim.md)
+documents a single motor and pinion. The [parts list](https://github.com/Seeed-Projects/reBot-DevArm/blob/main/hardware/reBot_B601_RS/README.md)
+specifies two racks. Isaac drives `joint7` in metres of travel per side, from zero to 50 mm. Each passive
+finger has a hard 1:1 PhysX mimic constraint to this coordinate. The axes point in opposite directions,
+so equal positive travel opens the jaws symmetrically. Contact on either side loads the same drive.
+The drive uses the combined stiffness, damping and force limits of the two former finger drives and
+keeps the task's motor speed limit. These gains are a simulation estimate.
+
+Self-contact is enabled between link 5 (green wrist cover) and link 2 (upper arm) on each arm. Four
+convex pieces describe the housing, plug and two lugs so the folded pose retains the actual clearance.
+Other same-arm pairs remain filtered. External contacts, including the table, other arm and labware,
+remain enabled. The scripted approach leaves room for the wrist. Operators can still press the real
+simulated stop with the controller. Rebuild the accelerator after updating these sources.
+
+Generate a two-arm press and release. This is an Isaac simulation test. Keep it separate from hardware.
+
+```bash
+python3 tools/realtime/check_b601rs.py --write-probe .cache/stop.npz
+tools/realtime/docker.sh --baseline --commands .cache/stop.npz --trace-forces --save .cache/stop-stock.npz
+tools/realtime/docker.sh --reference .cache/stop-stock.npz --save .cache/stop-fast.npz
+python3 tools/realtime/check_b601rs.py .cache/stop-stock.npz .cache/stop-fast.npz
+```
+
+The probe checks the reset, free opening, physical stop under load, release and return to rest.
+Run the same Python check on a task trajectory saved with `--physics-trace` or `--trace-forces` to
+measure jaw centering at 240 Hz. The lateral shift is half the difference between the two rack travels.
+The test checks each rack against the motor too, so a stuck pair of jaws cannot pass just by staying centered.
+
 ## Check physics against stock Isaac Sim
 
-The 7 KB `lift_tube.npz` fixture holds only the 286 joint commands recorded during a successful seed 0 scripted lift. Both runs simulate the grasp from reset. The fixture contains no object trajectory, sensor values or expected result.
+The `lift_tube.npz` fixture holds only the joint commands recorded during a successful seed 0 scripted lift. Both runs simulate the grasp from reset. The fixture contains no object trajectory, sensor values or expected result.
 
 ```bash
 tools/realtime/docker.sh --baseline --scripted --physics-trace --save .cache/lift-240.npz

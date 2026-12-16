@@ -1,5 +1,7 @@
 # Isaac Sim measurements on the RTX 5060
 
+See the [updated B601-RS measurements and file list](B601RS_RESULTS.md) for the coupled gripper, wrist stop and calibrated reset. Earlier performance results predate those changes.
+
 This report records the original physics validation and camera configurations, including the earlier 8 Hz setup. For the independent 30 Hz camera branch see the [VR delivery measurements](VR_CAMERA_RESULTS.md).
 
 Tests ran on December 15–16, 2026 ET with a Ryzen 7 5700X, one RTX 5060 with 8 GB, driver 620.73, Arena image `isaaclab_arena:a72262a0f1`, Isaac Sim 6.2.0 RC 14 and PhysX GPU 110.4.4. Each physics benchmark started a fresh process with one simulated environment. Rates divide simulated time by wall time. Averages above 1× can include missed deadlines. Unless stated otherwise the clock excludes startup, asset loading, reset, settling, initial policy planning and post-run checks.

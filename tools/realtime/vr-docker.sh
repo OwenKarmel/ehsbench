@@ -24,6 +24,14 @@ if [[ ${1:-} != --benchmark && ${1:-} != --prepare && ${1:-} != --check-policy &
     echo "Set VRLB to a vr-leader-bench checkout with the independent video publisher (--stream-fps)." >&2
     exit 2
 fi
+case "${1:-}" in
+    --benchmark|--prepare|--check-policy|--replay-video|--video-bench) ;;
+    *)
+        if ! grep -qs -- '--require-follower' "$vrlb/vr_leader_bench/ros/leader.py"; then
+            echo "Set VRLB to the matching vr-leader-bench with --require-follower for synchronized resets." >&2
+            exit 2
+        fi ;;
+esac
 # Keep the supplemental Python wheels separate from Kit and its dependencies.
 if [[ ! -e "$cache/vr-python/.ready" ]]; then
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e NVIDIA_VISIBLE_DEVICES=void -e CUDA_VISIBLE_DEVICES= \

@@ -108,7 +108,7 @@ class EHSBenchEnv:
         self.gripper_speed = gripper["actuator"]["max_speed"]
         self.home = home_action()
         self.targets = self.home.copy()
-        self.gripper_applied = {arm: robot.GRIPPER_OPEN for arm in rig.ARMS}
+        self.gripper_applied = {arm: robot.GRIPPER_CLOSED for arm in rig.ARMS}
         if directory := os.environ.get("EHSBENCH_REALTIME"):
             from .realtime import Realtime
 
@@ -270,14 +270,14 @@ class EHSBenchEnv:
 
     def reset(self, seed: int = 0, layout: Layout | None = None) -> SceneState:
         """Start episode ``seed``: its layout (tasks.sample_layout, or ``layout``), both arms at rig.HOME_Q with the grippers
-        open, every object at rest."""
+        closed, every object at rest."""
         import torch
 
         self.layout = layout or sample_layout(self.spec, seed)
         with torch.inference_mode():
             self.env.reset()
         self.targets = self.home.copy()
-        self.gripper_applied = {arm: robot.GRIPPER_OPEN for arm in rig.ARMS}
+        self.gripper_applied = {arm: robot.GRIPPER_CLOSED for arm in rig.ARMS}
         self._write_joints(self.targets)
         for name, (pos, quat) in self._layout_poses(self.layout).items():
             self._write_pose(name, pos, quat)
@@ -406,8 +406,8 @@ def _prop(name: str) -> tuple[float, float]:
 
 
 def home_action() -> np.ndarray:
-    """Both arms at rig.HOME_Q with the grippers open: where every episode starts."""
-    return np.concatenate([np.append(rig.HOME_Q[arm], robot.GRIPPER_OPEN) for arm in rig.ARMS])
+    """Both arms at rig.HOME_Q with the grippers closed."""
+    return np.concatenate([np.append(rig.HOME_Q[arm], robot.GRIPPER_CLOSED) for arm in rig.ARMS])
 
 
 def arm_slice(arm: str) -> slice:

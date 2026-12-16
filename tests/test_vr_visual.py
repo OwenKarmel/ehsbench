@@ -66,29 +66,29 @@ def test_virtual_hand_waits_for_three_matching_wrist_exposures():
         page.evaluate(script, track)
         page.evaluate("""() => {
           probe.track.start = 0;
-          cap(10, 5610, 336, 208);                // too early
-          cap(11, 5680, 336, 208, 1);             // wrong wrist
-          cap(12, 5710, 336, 208, 2, 33);         // different bitmap
-          cap(13, 5750, 336, 208);
-          cap(14, 5910, 336, 208);                // still moving
-          cap(15, 6100, 361, 213);
-          cap(16, 6133, 361, 213);
+          cap(10, 6860, 335, 332);                // too early
+          cap(11, 6930, 335, 332, 1);             // wrong wrist
+          cap(12, 6960, 335, 332, 2, 33);         // different bitmap
+          cap(13, 7000, 335, 332);
+          cap(14, 7160, 335, 332);                // still moving
+          cap(15, 7350, 358, 337);
+          cap(16, 7383, 358, 337);
         }""")
         assert page.evaluate("probe.track.result.observations.map(e => e.sequence)") == [13, 15, 16]
-        x, y, z = page.evaluate("probe.track.control(6180).right.p")
-        assert x < .2 and y > -.28 and z == .056
-        page.evaluate("cap(17, 6200, 361, 213)")
+        x, y, z = page.evaluate("probe.track.control(7430).right.p")
+        assert x < .2 and y > -.28 and z == .069
+        page.evaluate("cap(17, 7450, 358, 337)")
         assert page.evaluate("probe.track.result.holdMs") == 580
-        assert page.evaluate("probe.track.control(6580).right.p[2]") == .06
+        assert page.evaluate("probe.track.control(7830).right.p[2]") == .072
         # Shading one side of the cap must not bias the estimate toward
         # the bright half. Ignore both the warm backdrop and dark noise.
         page.evaluate(script, track)
-        page.evaluate("probe.track.start = 0; cap(18, 6200, 361, 213, 2, 0, true)")
+        page.evaluate("probe.track.start = 0; cap(18, 7450, 358, 337, 2, 0, true)")
         sample = page.evaluate("probe.track.result.observations[0]")
         assert sample["error"] < 1
         # With no accepted images, discard the trial instead of proceeding.
         page.evaluate(script, track)
         page.evaluate("probe.track.start = 0")
-        failure = page.evaluate("probe.track.control(11000).right")
+        failure = page.evaluate("probe.track.control(12250).right")
         assert not failure["squeeze"] and failure["b"]["stick"]
         browser.close()

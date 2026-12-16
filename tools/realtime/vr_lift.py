@@ -15,7 +15,7 @@ from vr_leader_bench.robots import get_robot
 from vr_leader_bench.ros.leader import LeaderConfig, VirtualLeader, rig_layouts
 from vr_leader_bench.vr.controllers import ControllerConfig
 
-from ehsbench import rig
+from ehsbench import rig, robot
 from ehsbench.arena.env import home_action
 from ehsbench.vr_follower import rig_message
 
@@ -40,19 +40,18 @@ class LiftGesture:
         self.translation = np.array(translations) - translations[0] + [.2, -.28, .38]
         self.turn = Rotation.from_matrix(np.array(turns) @ turns[0].T).as_rotvec()
 
-        # The fingers pause partway open to slide around the vial. Close to
-        # that width over four seconds, then hold until the final approach.
+        # Open from calibrated rest to the approach gap with the thumbstick.
+        # Let the physical racks reach it before squeezing around the tube.
         gap = positions[:, -1]
-        pause = np.flatnonzero((np.diff(gap) == 0) & (gap[:-1] > 0) & (gap[:-1] < gap[0]))
-        self.grasp = int(pause[-1]) + 1
+        self.grasp = int(np.flatnonzero(np.diff(gap) < 0)[0]) + 1
         config = ControllerConfig()
-        travel = (1 - gap[self.grasp] / gap[0]) / (4 * config.claw_rate)
-        self.partial = config.claw_deadzone + travel * (1 - config.claw_deadzone)
+        travel = gap.max() / robot.GRIPPER_OPEN / (4 * config.claw_rate)
+        self.partial = -(config.claw_deadzone + travel * (1 - config.claw_deadzone))
 
     def __call__(self, seconds):
         # Wait for the squeeze anchor, then move slowly enough to accommodate
         # the different input, leader and follower sampling rates.
-        tick = np.clip((seconds - 1.2) * rig.CONTROL_HZ / 1.45, 0., len(self.translation) - 1)
+        tick = np.clip((seconds - 1.2) * rig.CONTROL_HZ / 1.08, 0., len(self.translation) - 1)
         i = min(int(tick), len(self.translation) - 2)
 
         def sample(values):
@@ -91,7 +90,7 @@ class GripPulses:
     """Virtual hands only. Probe different phases of both control clocks."""
 
     count = 24
-    start = 1.35
+    start = 7.5  # A full 50 mm opening at 8.349 mm/s and a settled baseline.
     # Allow at least three stable wrist exposures even at 8 Hz, while
     # sampling different phases of the control and leader clocks.
     period = 2.019
@@ -103,7 +102,8 @@ class GripPulses:
         # Anchor first. Reopen fully and leave time to settle before the
         # baseline for the next pulse. Hold the stick button to end the test.
         phase = (seconds - self.start) % self.period if self.start <= seconds < self.end else self.period
-        stick = 1. if phase < .32 else -1. if .42 <= phase < .89 else 0.
+        opening = 0.8 <= seconds < 2.0 or .42 <= phase < .89
+        stick = 1. if phase < .32 else -1. if opening else 0.
         return {
             side: controller([.16, sign * .30, .27], squeeze=.6 < seconds < self.end, stick_y=stick,
                              stick=side == "right" and self.end + .1 <= seconds < self.end + 2.2)

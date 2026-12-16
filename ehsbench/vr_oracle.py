@@ -17,7 +17,18 @@ import importlib.util
 
 import numpy as np
 
+from . import robot
+
 ORACLE = "mrrobo.embodiments.ehsbench_oracle"
+
+
+def clear_wrist_stop(q: np.ndarray) -> None:
+    """Unfold the elbow on scripted approaches that would drive the wrist into the shoulder.
+
+    Check intermediate positions as well as the planner's destination.
+    Teleoperation can press the physical stop directly.
+    """
+    q[2] = max(q[2], robot.minimum_elbow(q[3], q[4]))
 
 
 def available() -> bool:
@@ -80,7 +91,9 @@ class OracleDemo:
                                              for arm in ("left", "right")]).astype(float)
             return self._last
         action = self._actions.pop(0)
-        self._last = np.asarray(self.embodiment.joint_action(action.data), float)
+        self._last = np.array(self.embodiment.joint_action(action.data), float, copy=True)
+        for arm in (self._last[:6], self._last[7:13]):
+            clear_wrist_stop(arm)
         return self._last
 
 

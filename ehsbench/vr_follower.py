@@ -1,7 +1,7 @@
 """EHSBench as a vr-leader-bench follower: teleoperate both B601-RS arms from the Quest, one per hand.
 
 The follower tells the leader its rig (/follower/rig): each arm's base pose (rig.MOUNTS, the poses Isaac Sim places
-the arms at), the hand that drives it, and where an episode starts it (rig.HOME_Q, grippers open). vr-leader-bench's
+the arms at), the hand that drives it, and where an episode starts it (rig.HOME_Q, grippers closed). vr-leader-bench's
 leader (``--robot b601rs``) then shows two leader arms standing as the follower's do and starting where Isaac's
 start, and publishes both arms' joints as one ``sensor_msgs/JointState`` (left_joint1..left_joint6, left_gripper,
 right_joint1..right_gripper). Move an arm in rig.py and the leader follows. ``--arm left`` or ``--arm right``
@@ -11,7 +11,7 @@ finish, discard) with the task's own success term. Run it with Arena's Python, a
 vr-leader-bench on PYTHONPATH:
 
     PYTHONPATH=<vr-leader-bench> python -m ehsbench.vr_follower --task lift_tube
-    python -m vr_leader_bench.ros.leader --robot b601rs \
+    python -m vr_leader_bench.ros.leader --require-follower --robot b601rs \
         --camera /follower/top/image_raw/compressed --camera /follower/left_wrist/image_raw/compressed \
         --camera /follower/right_wrist/image_raw/compressed --camera /follower/side/image_raw/compressed
 
@@ -34,13 +34,14 @@ from __future__ import annotations
 import argparse
 import importlib
 import importlib.util
+import math
 import sys
 import time
 
 import numpy as np
 
-from . import rig, robot
-from .tasks import TASKS, lifted, success
+from . import geometry, rig, robot
+from .tasks import TASKS, cap_relative, lifted, success
 
 DEFAULT_CAMERA_HZ = 30.0
 DEFAULT_POLICY = "ehsbench.vr_oracle:make_policy"   # MrRobo's EHSBench oracle
@@ -157,6 +158,7 @@ def make_backend_class():
             self.env = EHSBenchEnv(task, liquid=self.liquid, headless=self.headless, cameras=native, app=app)
             self.control_dt = self.env.control_dt
             self.time_limit = self.spec.episode_length_s
+            self._cap_yaw = None  # reset establishes the seated orientation for opening tasks
             self.policy = None   # made for the env it drives
             self._stage = None   # Isaac's own scene for the spectator view, read from the new stage on first use
 
@@ -207,12 +209,7 @@ def make_backend_class():
                 print(f"[ehsbench] the scripted policy failed: {self._policy_error}", flush=True)
                 raise SimulationError(f"scripted policy: {self._policy_error}") from error
             self._action = action.copy()
-            result = self.env.step(action)
-            self._state = result.state
-            self._record_pose()
-            if result.done:
-                self._ended = True
-                self._won = result.success
+            self._advance()
 
         def demo_done(self) -> bool:
             return self.policy is None or self._ended or bool(getattr(self.policy, "done", False))
@@ -252,6 +249,8 @@ def make_backend_class():
             if self._worker is not None:
                 self._worker.reset()
             self._state = self.env.reset(seed)
+            self._cap_yaw = cap_relative(self._state, self.spec.vessel)[2] if self.spec.capability == "open" else None
+            self._cap_turn = 0.0
             self._capture_step, self._last_frame_step = 0, -1
             self._poses = None
             if self._worker is None and self.cameras:
@@ -304,12 +303,26 @@ def make_backend_class():
             if self._ended:   # keep the clock running so the node's success settling and time limit still work
                 return
             self._action[self.slice] = targets
+            self._advance()
+
+        def _advance(self) -> None:
             result = self.env.step(self._action)
             self._state = result.state
             self._record_pose()
+            if self._cap_yaw is not None:
+                # Release takes more than one turn. Unwrap at every control step, including backtracking.
+                _, _, yaw = cap_relative(self._state, self.spec.vessel)
+                self._cap_turn += math.remainder(yaw - self._cap_yaw, math.tau)
+                self._cap_yaw = yaw
             if result.done:
                 self._ended = True
                 self._won = result.success
+
+        def metrics(self) -> dict[str, float]:
+            if self._cap_yaw is None:
+                return {}
+            fraction = self._cap_turn / (math.tau * geometry.RELEASE_TURNS)
+            return {"unscrewed": 1.0 if self._won else min(1.0, max(0.0, fraction))}
 
         def sim_time(self) -> float:
             return self._t

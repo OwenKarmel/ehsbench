@@ -97,9 +97,12 @@ The [RTX 5060 measurements](tools/realtime/RESULTS.md) cover all six live two-ar
 
 The [vr-leader-bench](https://github.com/OwenKarmel/vr-leader-bench) integration connects the two simulated B601-RS arms over ROS 2. The Quest browser can drive each arm, watch the live MrRobo policy or switch tasks. Four camera feeds are available. The stage view follows live simulator poses.
 
-After building the adapter and accepting NVIDIA's terms, start the demo from the repository root. The launcher expects a spectator-enabled vr-leader-bench checkout and a MrRobo checkout with the EHSBench policy.
+Each episode begins with both B601-RS arms at calibrated rest, all six angles at zero and both grippers closed. The leader waits for measured joints from the completed reset. If a grip was held through a reset, release it and squeeze again to take control. The [arm validation guide](tools/realtime/README.md#check-the-b601-rs-arms) describes the wrist stop, the coupled fingers and the regression checks.
+
+After building the adapter and accepting NVIDIA's terms, start the demo from the repository root. The launcher expects the matching vr-leader-bench checkout with `--require-follower` and a MrRobo checkout with the EHSBench policy.
 
 ```bash
+export VRLB="$HOME/vr-leader-live" MRROBO="$HOME/MrRobo-live"
 OMNI_KIT_ACCEPT_EULA=YES tools/realtime/vr-docker.sh --mode demo --task lift_tube
 ```
 

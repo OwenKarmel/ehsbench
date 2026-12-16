@@ -112,7 +112,8 @@ def test_benchmark_drives_both_arms_without_mutating_home():
     assert np.array_equal(command(home, 0), home)
     for i in (0, 7):
         assert x[i] != home[i]
-        assert 0 < x[i + 6] < home[i + 6]
+        assert home[i + 6] == 0 < x[i + 6] < 0.05
+        assert all(command(home, t)[i + 1] >= 0 for t in np.arange(0, 3, .05))
 
 
 @pytest.mark.parametrize("won, tick", [(False, 12), (True, 12), (False, 29)])

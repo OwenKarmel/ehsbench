@@ -139,7 +139,7 @@ for camera in top left_wrist right_wrist side; do
 done
 # Only the simulator process loads the CUDA adapter. The leader has no
 # hardware follower or motor interface and uses this container's ROS domain.
-python -m vr_leader_bench.ros.leader --host "$VR_HOST" --vr-port "$VR_PORT" \
+python -m vr_leader_bench.ros.leader --require-follower --host "$VR_HOST" --vr-port "$VR_PORT" \
     --vr-local-port "$VR_LOCAL_PORT" --robot b601rs --stream-fps "$stream_fps" "${camera_args[@]}" &
 leader=$!
 "${lab[@]}" ehsbench.vr_follower --renderer stage --arm both --seed 0 \

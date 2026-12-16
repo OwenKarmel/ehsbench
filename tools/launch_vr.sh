@@ -10,14 +10,15 @@ set -euo pipefail
 task="${1:-lift_tube}"; arm="${2:-both}"; gpu="${3:-0}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VRLB="${VRLB:-$HOME/vr-leader-bench}"; ARENA="${ARENA:-$HOME/IsaacLab-Arena}"
-if [[ ! -f "$VRLB/vr_leader_bench/ros/video.py" ]]; then
-    echo "Set VRLB to the spectator-enabled vr-leader-bench with --stream-fps support." >&2
+if [[ ! -f "$VRLB/vr_leader_bench/ros/video.py" ]] ||
+   ! grep -qs -- '--require-follower' "$VRLB/vr_leader_bench/ros/leader.py"; then
+    echo "Set VRLB to the matching vr-leader-bench with --require-follower and --stream-fps support." >&2
     exit 2
 fi
 log="${LOG:-$here/logs/vr_follower.log}"; mkdir -p "$(dirname "$log")"
 source "$VRLB/tools/isaacsim_ros2_env.sh" "$ARENA"
-
 export PYTHONPATH="${ISAAC_CAMERAS_ROOT:-$here/../isaac-camera-streams}${PYTHONPATH:+:$PYTHONPATH}"
+
 # Keep camera selection independent of the physics implementation.
 default_cameras="top ${arm}_wrist side"
 if [[ $arm == both ]]; then default_cameras="top left_wrist right_wrist side"; fi
@@ -46,4 +47,4 @@ until grep -q "following /leader" "$log" 2>/dev/null; do
 done
 cd "$VRLB"
 PYTHONPATH="$VRLB${PYTHONPATH:+:$PYTHONPATH}" "${LEADER_PYTHON:-$(dirname "$VRLB")/../../.venv/bin/python}" \
-    -m vr_leader_bench.ros.leader --robot b601rs --hand "${HAND:-right}" --stream-fps "${STREAM_FPS:-30}" "${args[@]}"
+    -m vr_leader_bench.ros.leader --require-follower --robot b601rs --hand "${HAND:-right}" --stream-fps "${STREAM_FPS:-30}" "${args[@]}"

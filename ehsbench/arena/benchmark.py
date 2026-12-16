@@ -12,6 +12,7 @@ import traceback
 
 import numpy as np
 
+from .. import robot
 from ..tasks import TASKS
 from .env import EHSBenchEnv, _np
 from .timing import tick_metrics
@@ -22,9 +23,9 @@ def command(home: np.ndarray, t: float) -> np.ndarray:
     x = home.copy()
     a = 2 * np.pi * t / 3
     x[0::7] += (0.17 * np.sin(a), -0.19 * np.sin(a))
-    x[1::7] += 0.08 * np.sin(2 * a)
+    x[1::7] += 0.08 * (1 - np.cos(2 * a))
     x[5::7] += 0.25 * np.sin(0.5 * a)
-    x[6::7] *= 0.6 + 0.4 * np.cos(2 * a)
+    x[6::7] += (robot.GRIPPER_OPEN - x[6::7]) * (0.4 - 0.4 * np.cos(2 * a))
     return x
 
 
@@ -260,7 +261,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task", choices=TASKS, help="default lift_tube or the reference task")
     parser.add_argument("--seed", type=int, help="default 0 or the reference seed")
-    parser.add_argument("--steps", type=int, default=300, help="number of 30 Hz control steps after reset")
+    parser.add_argument("--steps", type=int, help="30 Hz control steps after reset (default 300, or the full scripted lift)")
     parser.add_argument("--save", type=Path, help="write an NPZ trajectory, including the settled initial state")
     parser.add_argument("--physics-trace", action="store_true",
                         help="also save all link and body poses and velocities at 240 Hz (adds readback overhead)")
@@ -269,7 +270,7 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--reference", type=Path, help="replay all commands in an NPZ and check for exact equality")
     source.add_argument("--commands", type=Path, help="drive all joint targets saved by benchmark_vr")
-    source.add_argument("--scripted", action="store_true", help="drive a recorded 286-tick lift_tube input sequence (seed 0)")
+    source.add_argument("--scripted", action="store_true", help="drive the recorded lift_tube input sequence (seed 0)")
     parser.add_argument("--pace", action="store_true", help="sleep until the next tick when ahead of schedule")
     parser.add_argument("--require-realtime", action="store_true",
                         help="require 1x sustained speed, or at most one tick of lag with --pace")
@@ -298,7 +299,9 @@ def main():
         args.physics_trace = True
     if args.physics_trace and not args.save:
         parser.error("--physics-trace requires --save. Replay detects 240 Hz traces automatically")
-    if args.steps <= 0:
+    if args.steps is None and not args.scripted:
+        args.steps = 300
+    if args.steps is not None and args.steps <= 0:
         parser.error("steps must be positive")
     env = EHSBenchEnv(args.task, cameras=False)
     status = 1

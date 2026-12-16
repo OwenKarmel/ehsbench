@@ -233,6 +233,7 @@ def main(check_mode, camera_hz=30.):
     rclpy.init()
     node = rclpy.create_node("ehsbench_simulation_check")
     status = {}
+    rest = {}
     joints = []
     commands, positions = [], []
     last_joint_ms = None
@@ -243,8 +244,16 @@ def main(check_mode, camera_hz=30.):
         stamp = msg.header.stamp
         return stamp.sec * 1000 + stamp.nanosec / 1e6, msg.position[-1]
 
+    def starting_pose(side, msg):
+        if side in rest or status.get("state") != "ready" or not status.get("reset_ns"):
+            return
+        stamp = msg.header.stamp
+        if stamp.sec * 10**9 + stamp.nanosec >= status["reset_ns"]:
+            rest[side] = np.asarray(msg.position, float)
+
     def observe(msg):
         nonlocal last_joint_ms
+        starting_pose("follower", msg)
         if status.get("state") == "running":
             last_joint_ms = time_ns() / 1e6
             joints.append([monotonic(), *msg.position])
@@ -260,9 +269,13 @@ def main(check_mode, camera_hz=30.):
     node.create_subscription(String, common.SCENE_STATE_TOPIC, scene, common.sensor_qos())
     browser = os.environ.get("VR_CHECK_BROWSER") == "1"
     check(browser or check_mode not in ("latency", "visual"), "This test requires the browser probe")
-    if gesture and browser:
-        node.create_subscription(JointState, common.LEADER_TOPIC,
-                                 lambda msg: commands.append(grip_sample(msg)), common.sensor_qos())
+    if mode == "teleop":
+        def observe_leader(msg):
+            starting_pose("leader", msg)
+            if gesture and browser:
+                commands.append(grip_sample(msg))
+
+        node.create_subscription(JointState, common.LEADER_TOPIC, observe_leader, common.sensor_qos())
     cycles = int(os.environ.get("VR_CHECK_CYCLES", "1"))
     client = Client(url, mode, task, switch, gesture, browser, cycles)
     workers = ExitStack()
@@ -411,6 +424,13 @@ def main(check_mode, camera_hz=30.):
                       physics_hz=physics_hz, active_realtime_factor=physics_hz * source["physics_dt"])
     if budget is not None:
         report["p95_video_limit_ms"] = budget
+    if mode == "teleop":
+        check(set(rest) == {"leader", "follower"} and all(p.shape == (14,) for p in rest.values()),
+              "Missing paired pre-grip feedback for the two arms")
+        report["initial_joints"] = {side: pose.tolist() for side, pose in rest.items()}
+        check(np.allclose(rest["follower"], 0, atol=1e-5) and
+              np.allclose(rest["leader"], rest["follower"], rtol=0, atol=1e-6),
+              f"Expected closed, aligned arms at rest, got {rest}")
     print("EHSBench VR check", json.dumps(report, sort_keys=True), flush=True)
     if label := os.environ.get("VR_SAVE_FRAMES"):
         from vr_record import save_frames
