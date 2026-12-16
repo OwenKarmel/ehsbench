@@ -20,8 +20,10 @@
     for (let y = 2; y < 480; y += 4) {
       for (let x = 2; x < 640; x += 4) {
         const i = 4 * (640 * y + x);
-        const r = rgb[i];
-        if (r >= 105 && r > rgb[i+1] + 42 && r > rgb[i+2] + 42) {
+        // The cap's shaded rim is darker in native RTX. Check red
+        // dominance at the local brightness, with a floor for JPEG noise.
+        const r = rgb[i], red = r - Math.max(rgb[i+1], rgb[i+2]);
+        if (r >= 30 && red > Math.max(15, r / 4)) {
           sx += x;
           sy += y;
           ++count;

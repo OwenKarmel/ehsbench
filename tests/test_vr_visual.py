@@ -42,13 +42,21 @@ def test_virtual_hand_waits_for_three_matching_wrist_exposures():
           const ctx = image.getContext('2d');
           const target = {texture: {image}};
           window.benchDebug = {wristPanels: [null, target]};
-          window.cap = (sequence, time, x, y, panel=2, delay=0) => {
-            ctx.fillStyle = 'gray';   // Camera JPEGs are opaque.
+          window.cap = (sequence, time, x, y, panel=2, delay=0, shade=false) => {
+            ctx.fillStyle = shade ? 'rgb(150,125,100)' : 'gray';
             ctx.fillRect(0, 0, 640, 480);
-            ctx.fillStyle = 'red';
+            ctx.fillStyle = shade ? 'rgb(64,24,25)' : 'red';
             ctx.beginPath();
             ctx.arc(x, y, 90, 0, Math.PI * 2);
             ctx.fill();
+            if (shade) {
+              ctx.fillStyle = 'red';
+              ctx.beginPath();
+              ctx.arc(x, y, 90, Math.PI, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = 'rgb(27,1,1)';
+              ctx.fillRect(0, 0, 200, 480);
+            }
             target.imageAt = time + delay;
             probe.track.observe({sequence, panel, capture: time + 9999, clockOffset: 9999, confirmed: time + 30});
           };
@@ -72,6 +80,12 @@ def test_virtual_hand_waits_for_three_matching_wrist_exposures():
         page.evaluate("cap(17, 6200, 361, 213)")
         assert page.evaluate("probe.track.result.holdMs") == 580
         assert page.evaluate("probe.track.control(6580).right.p[2]") == .06
+        # Shading one side of the cap must not bias the estimate toward
+        # the bright half. Ignore both the warm backdrop and dark noise.
+        page.evaluate(script, track)
+        page.evaluate("probe.track.start = 0; cap(18, 6200, 361, 213, 2, 0, true)")
+        sample = page.evaluate("probe.track.result.observations[0]")
+        assert sample["error"] < 1
         # With no accepted images, discard the trial instead of proceeding.
         page.evaluate(script, track)
         page.evaluate("probe.track.start = 0")
