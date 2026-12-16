@@ -33,6 +33,20 @@ class CameraImages:
             self.changes += 1
         self.count += 1
         self.previous = digest
+        return digest
+
+
+def confirmed_pixels(events, images, seconds):
+    """Conservative count of distinct RGB images confirmed by the browser.
+
+    The protocol observer can miss images the browser receives. Join by
+    stream and sequence within one panel. Never count unknown pixels.
+    """
+    keys = {(frame["stream"], frame["sequence"]) for frame in events}
+    known = keys.intersection(images)
+    distinct = len({images[key] for key in known})
+    return dict(matchedImages=len(known), unmatchedImages=len(keys) - len(known),
+                distinctImages=distinct, distinctFps=distinct / seconds if seconds > 0 else None)
 
 
 def tick_metrics(intervals, period: float) -> dict:

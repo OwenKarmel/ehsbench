@@ -21,7 +21,9 @@ from sensor_msgs.msg import CompressedImage, JointState
 from std_msgs.msg import String
 from websockets.exceptions import ConnectionClosed
 
-from ehsbench.arena.timing import CameraImages, active_camera_span, grip_response, jpeg_delays, ros_camera_rates
+from ehsbench.arena.timing import (
+    CameraImages, active_camera_span, confirmed_pixels, grip_response, jpeg_delays, ros_camera_rates,
+)
 from vr_leader_bench.fake_headset import FakeHeadset, controller, fetch
 from vr_leader_bench.ros import common
 from vr_leader_bench.vr.scene import MESSAGE_STATE, MESSAGE_VIDEO, unpack_state
@@ -146,9 +148,8 @@ def run_browser(client):
             hz, duration = 240, 23 if client.gesture else 10
             track = [client.hands(i / hz) for i in range(hz * duration)]
             page.evaluate("track => { window.probe.track = track; }", dict(hz=hz, samples=track))
-        report = observe(page, episode=True, seconds=None, timeout=480,
-                         trace=bool(client.gesture or os.environ.get("VR_SAVE_FRAMES")))
-        events = report.pop("frameEvents", None)
+        report = observe(page, episode=True, seconds=None, timeout=480, trace=True)
+        events = report.pop("frameEvents")
         if client.gesture:
             stick = page.evaluate("probe.closeAt")
             report["onset"] = dict(stick=stick, frames=[e for e in events if e["panel"] == 2 and
@@ -310,9 +311,14 @@ def main(check_mode, camera_hz=30.):
         transport[index] = jpeg_delays(published, [(end, (t.stream, t.sequence)) for end, t in zip(arrivals, stamps)])
         video[index]["first_to_last_hz"] = (len(packets) - 1) / (timestamps[-1] - timestamps[0])
         audit = CameraImages(f"panel {index}")
+        images_by_id = {}
         for jpeg, received, tag in zip(images, arrivals, stamps):
-            audit.add(jpeg)
+            images_by_id[tag.stream, tag.sequence] = audit.add(jpeg)
             arrivals_by_capture.setdefault((tag.sequence, tag.captured_ns), {})[index] = received
+        if browser_report:
+            events = [e for e in browser_draws if e["panel"] == index]
+            browser_report["panels"][index].update(
+                confirmed_pixels(events, images_by_id, browser_report["activeSeconds"]))
         changes[index] = audit.changes
         video[index].update(distinct_images=len(audit.seen), distinct_hz=len(audit.seen) / ws_active_s,
                             mbps=sum(map(len, images)) * 8e-6 / ws_active_s)

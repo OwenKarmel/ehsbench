@@ -116,6 +116,7 @@ Read the JSON line beginning with `EHSBench VR check`. Keep these measurements s
 | `video.*.p95_age_ms`, `ready_to_client` | Snapshot to WebSocket receipt, and JPEG-ready to WebSocket receipt, respectively |
 | `synchronization` | Complete and incomplete three-panel sets matched by exposure time and sequence, with arrival skew |
 | `browser.panels` | New textures drawn once per exposure, capture through draw submission, and capture through first observed WebGL fence completion |
+| `browser.panels[*].distinctFps` | Lower bound on distinct confirmed RGB images per active second. The test joins browser events to the separate observer by panel, stream and sequence. Unmatched images do not contribute |
 | `browser.p95OldestVisibleMs`, `browser.alignedFraction` | Oldest visible image age and simultaneous-panel fraction sampled at every all-panel refresh |
 | `packet_gaps.grip_response` | One lift onset, from virtual thumbstick movement to a 0.1 mm change in the right gripper target and measured position, then the next corresponding wrist capture, draw and confirmation |
 

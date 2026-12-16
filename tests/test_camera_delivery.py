@@ -195,6 +195,16 @@ def test_frame_archive_preserves_exact_received_bytes_and_cannot_replace_a_file(
         save_frames(tmp_path, "../other", *args)
 
 
+def test_confirmed_images_count_only_matched_distinct_pixels_across_switches():
+    from ehsbench.arena.timing import confirmed_pixels
+
+    frames = [dict(stream=stream, sequence=seq) for stream, seq in [(1, 9), (1, 10), (2, 10), (2, 11)]]
+    images = {(1, 9): b"A", (1, 10): b"A", (2, 10): b"B", (1, 11): b"C"}
+    assert confirmed_pixels(frames, images, 2.) == dict(
+        matchedImages=3, unmatchedImages=1, distinctImages=2, distinctFps=1.)
+    assert confirmed_pixels([], {}, 0)["distinctFps"] is None
+
+
 def test_grip_response_uses_the_first_wrist_exposure_after_observed_motion():
     from ehsbench.arena.timing import grip_response
 
