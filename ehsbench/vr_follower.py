@@ -30,6 +30,26 @@ from .tasks import TASKS, lifted, success
 WIRE_JOINTS = robot.ARM_JOINTS + ("gripper",)
 
 
+def encode_frames(images, quality):
+    """Use the shared codec when available, preserving standalone Pillow support."""
+    try:
+        from isaac_camera_streams import stream
+    except ModuleNotFoundError as exc:
+        if exc.name != "isaac_camera_streams":
+            raise
+    else:
+        return stream.encode(images, quality)
+
+    from PIL import Image
+
+    out = {}
+    for name, rgb in images.items():
+        buffer = io.BytesIO()
+        Image.fromarray(np.ascontiguousarray(rgb)).save(buffer, format="JPEG", quality=quality)
+        out[name] = buffer.getvalue()
+    return out
+
+
 def make_backend_class():
     """The follower Backend (built here so that importing this module does not need vr_leader_bench)."""
     from vr_leader_bench.ros.follower import Backend
@@ -103,14 +123,7 @@ def make_backend_class():
             if not self.cameras or time.perf_counter() < self._next_frame:
                 return {}
             self._next_frame = time.perf_counter() + self.camera_period
-            from PIL import Image
-
-            out = {}
-            for name, rgb in self.env.images(self.cameras).items():
-                buffer = io.BytesIO()
-                Image.fromarray(np.ascontiguousarray(rgb)).save(buffer, format="JPEG", quality=self.jpeg_quality)
-                out[name] = buffer.getvalue()
-            return out
+            return encode_frames(self.env.images(self.cameras), self.jpeg_quality)
 
         def close(self) -> None:
             self.env.close()

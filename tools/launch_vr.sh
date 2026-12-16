@@ -13,11 +13,21 @@ VRLB="${VRLB:-$HOME/vr-leader-bench}"; ARENA="${ARENA:-$HOME/IsaacLab-Arena}"
 log="${LOG:-$here/logs/vr_follower.log}"; mkdir -p "$(dirname "$log")"
 source "$VRLB/tools/isaacsim_ros2_env.sh" "$ARENA"
 
+# Keep acceleration confined to the follower process.
+follower_python=("$ARENA/.venv/bin/python")
+case "${EHSBENCH_PHYSX:-stock}" in
+    stock) ;;
+    accelerated)
+        follower_python=(env ISAAC_PHYSX_BACKEND=accelerated "${follower_python[@]}" -m isaac_sim_accelerator --lab)
+        ;;
+    *) echo "Set EHSBENCH_PHYSX to stock or accelerated." >&2; exit 2 ;;
+esac
+
 cams=(top "${arm}_wrist" side)
 args=(); for c in "${cams[@]}"; do args+=(--camera "/follower/$c/image_raw/compressed"); done
 
 PYTHONPATH="$here:$VRLB${PYTHONPATH:+:$PYTHONPATH}" CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$gpu" \
-    "$ARENA/.venv/bin/python" -m ehsbench.vr_follower --task "$task" --arm "$arm" --cameras "${cams[@]}" >"$log" 2>&1 &
+    "${follower_python[@]}" -m ehsbench.vr_follower --task "$task" --arm "$arm" --cameras "${cams[@]}" >"$log" 2>&1 &
 follower=$!
 trap 'kill $follower 2>/dev/null; wait $follower 2>/dev/null' EXIT
 echo "follower pid $follower (log: $log); waiting for the scene to build..."
