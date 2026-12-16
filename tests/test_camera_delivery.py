@@ -173,3 +173,19 @@ def test_frame_archive_preserves_exact_received_bytes_and_cannot_replace_a_file(
         save_frames(tmp_path, "test-1", *args)
     with pytest.raises(ValueError):
         save_frames(tmp_path, "../other", *args)
+
+
+def test_grip_response_uses_the_first_wrist_exposure_after_observed_motion():
+    from ehsbench.arena.timing import grip_response
+
+    commands = [(970, .03), (990, .03), (1010, .02995), (1030, .029)]
+    positions = [(960, .03), (993, .03), (1026, .02995), (1059, .029)]
+    frames = [dict(drawn=now - 900 + 21, confirmed=now - 900 + 33,
+                   clockOffset=900, capture=now, sequence=i) for i, now in enumerate((996, 1029, 1062, 1095))]
+    response = grip_response(100, frames, commands, positions)
+    assert response == dict(threshold_mm=.1, sequence=2, command_ms=30, movement_ms=59, capture_ms=62,
+                            draw_ms=83, confirmed_ms=95)
+    with pytest.raises(ValueError, match="wrist"):
+        grip_response(100, frames[:2], commands, positions)
+    with pytest.raises(ValueError, match="baseline"):
+        grip_response(100, frames, [], positions)

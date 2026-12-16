@@ -108,3 +108,33 @@ def active_camera_span(observed_s, end_ms, source):
     if not np.isfinite([first, last]).all() or last <= first:
         raise ValueError("No common camera and observer interval")
     return (last - first) / 1000
+
+
+def grip_response(stick, frames, commands, positions):
+    """Time one right-stick onset in the simulated lift, in milliseconds.
+
+    Stick, draw and confirmation share the page's monotonic clock. Compare
+    the two ROS header times with the image stamp on the simulator clock.
+    This measures the first new view after movement, without inferring motion
+    from changing JPEG pixels or claiming a physical display measurement.
+    """
+    if stick is None or not frames:
+        raise ValueError("Missing virtual right-stick or wrist image timing")
+    start = stick + frames[0]["clockOffset"]
+
+    def closure(rows):
+        baseline = [gap for stamp, gap in rows if start - 300 <= stamp < start]
+        if len(baseline) < 2:
+            raise ValueError("Missing gripper baseline before the thumbstick moved")
+        limit = np.median(baseline) - .0001
+        return next((stamp for stamp, gap in rows if stamp >= start and gap <= limit), None)
+
+    command, movement = closure(commands), closure(positions)
+    if command is None or movement is None:
+        raise ValueError("No measured 0.1 mm gripper response")
+    view = next((frame for frame in frames if frame["capture"] >= movement), None)
+    if view is None:
+        raise ValueError("No confirmed wrist image after the gripper moved")
+    return dict(threshold_mm=.1, sequence=view["sequence"], command_ms=command - start,
+                movement_ms=movement - start, capture_ms=view["capture"] - start,
+                draw_ms=view["drawn"] - stick, confirmed_ms=view["confirmed"] - stick)

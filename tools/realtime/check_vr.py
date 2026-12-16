@@ -21,7 +21,7 @@ from sensor_msgs.msg import CompressedImage, JointState
 from std_msgs.msg import String
 from websockets.exceptions import ConnectionClosed
 
-from ehsbench.arena.timing import CameraImages, active_camera_span, jpeg_delays, ros_camera_rates
+from ehsbench.arena.timing import CameraImages, active_camera_span, grip_response, jpeg_delays, ros_camera_rates
 from vr_leader_bench.fake_headset import FakeHeadset, controller, fetch
 from vr_leader_bench.ros import common
 from vr_leader_bench.vr.scene import MESSAGE_STATE, MESSAGE_VIDEO, unpack_state
@@ -140,10 +140,19 @@ def run_browser(client):
                 benchDebug.status.mode === 'teleop' && benchDebug.status.task === task &&
                 benchDebug.armVisuals.length === 2""", arg=client.task)
             wait_for_video(page)
+            if client.gesture:
+                page.evaluate("""() => {
+                    window.probe.wrist = [];
+                    benchDebug.onVideoFrame = frame => {
+                      if (frame.panel === 2 && probe.closeAt && probe.wrist.length < 90) probe.wrist.push(frame);
+                    };
+                }""")
             hz, duration = 240, 23 if client.gesture else 10
             track = [client.hands(i / hz) for i in range(hz * duration)]
             page.evaluate("track => { window.probe.track = track; }", dict(hz=hz, samples=track))
         report = observe(page, episode=True, seconds=None, timeout=480)
+        if client.gesture:
+            report["onset"] = page.evaluate("({stick: probe.closeAt, frames: probe.wrist})")
         report.update(simulated_xr=True, eye_size=eye_size, target_hz=client.rate, rtt_ms=rtt, down_mbps=mbps)
         return report
 
@@ -173,15 +182,22 @@ def main(check_mode, camera_hz=30.):
     node = rclpy.create_node("ehsbench_simulation_check")
     status = {}
     joints = []
+    commands, positions = [], []
     last_joint_ms = None
     heights = []
     deadline = monotonic() + 480
+
+    def grip_sample(msg):
+        stamp = msg.header.stamp
+        return stamp.sec * 1000 + stamp.nanosec / 1e6, msg.position[-1]
 
     def observe(msg):
         nonlocal last_joint_ms
         if status.get("state") == "running":
             last_joint_ms = time_ns() / 1e6
             joints.append([monotonic(), *msg.position])
+            if gesture and browser:
+                positions.append(grip_sample(msg))
 
     def scene(msg):
         if status.get("state") == "running":
@@ -191,6 +207,9 @@ def main(check_mode, camera_hz=30.):
     node.create_subscription(JointState, common.FOLLOWER_TOPIC, observe, common.sensor_qos())
     node.create_subscription(String, common.SCENE_STATE_TOPIC, scene, common.sensor_qos())
     browser = os.environ.get("VR_CHECK_BROWSER") == "1"
+    if gesture and browser:
+        node.create_subscription(JointState, common.LEADER_TOPIC,
+                                 lambda msg: commands.append(grip_sample(msg)), common.sensor_qos())
     client = Client(url, mode, task, switch, gesture, browser)
     workers = ExitStack()
     browser_run = browser_report = None
@@ -259,6 +278,9 @@ def main(check_mode, camera_hz=30.):
     panels = {}
     timing = dict(follower=gaps(q[:, 0]), states=gaps(client.state_times))
     if browser and mode == "teleop":
+        if gesture:
+            onset = browser_report.pop("onset")
+            timing["grip_response"] = grip_response(onset.get("stick"), onset.get("frames"), commands, positions)
         input_hz = browser_report["sentInputHz"]
         timing["inputs"] = dict(samples=browser_report["inputs"], p95_ms=browser_report["p95InputGapMs"],
                                 jitter_ms=browser_report["inputJitterMs"])
