@@ -197,7 +197,7 @@ image and stay within the local calibration. The page receives the perturbed han
 It does not receive the offset or the tube position. Inspect `browser.alignment.biasMm` in the result.
 
 The `latency` check starts the browser automatically. With both hands held steady it closes and reopens
-both grippers 24 times. The 1.719 s spacing samples different phases of the 30 Hz and 50 Hz loops. The
+both grippers 24 times. The 2.019 s spacing samples different phases of the 30 Hz and 50 Hz loops. The
 ordinary controller button ends this probe by discarding the trial. No object lift is expected. Each pulse
 must have a separate baseline and its own measured command, joint motion and confirmed right wrist view.
 For this test only, `--save-frames` includes `gripper.csv` with the synthetic right gripper target and
@@ -209,7 +209,10 @@ A confirmed frame is the first completed wrist view captured after a measured jo
 not establish when the fingers became perceptibly different to a human.
 
 To verify actual image motion with the default stage renderer and fixed JPEG quality, record the pulse test.
-Run the pixel check in a Python environment with NumPy and Pillow.
+Run the pixel check in a Python environment with NumPy and Pillow. Add `--camera-hz 8`, 15, 20, 24 or 30
+to the launcher and give each recording a distinct name to compare camera rates. The extra time between
+pulses provides a 500 ms pixel baseline for at least three exposures at 8 Hz. Older 1.719 s recordings
+use their original 300 ms pixel baseline. Both use the previous 300 ms of measured joint positions.
 
 ```bash
 VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check latency --save-frames pulse90

@@ -335,6 +335,7 @@ def main(check_mode, camera_hz=30.):
             if check_mode == "latency":
                 check(len(sticks) == gesture.count, "The virtual right stick missed a pulse")
                 timing["grip_trials"] = grip_trials(sticks, wrist, commands, positions, time_origin_ms=origin)
+                timing["grip_trials"].update(period_s=gesture.period, pixel_baseline_ms=gesture.pixel_baseline_ms)
             else:
                 timing["grip_response"] = grip_response(sticks[0], wrist, commands, positions, time_origin_ms=origin)
         input_hz = browser_report["sentInputHz"]

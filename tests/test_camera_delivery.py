@@ -348,7 +348,8 @@ def test_multiple_grip_trials_use_separate_baselines_and_clock_offsets():
         grip_trials([100, 100], frames, commands, positions)
 
 
-def test_wrist_pixels_validate_both_tips_on_a_confirmed_exposure(tmp_path):
+@pytest.mark.parametrize("slow", [False, True])
+def test_wrist_pixels_validate_both_tips_on_a_confirmed_exposure(tmp_path, slow):
     from types import SimpleNamespace
     from tools.realtime.vr_record import save_frames
     from tools.realtime.vr_wrist import measure
@@ -363,20 +364,24 @@ def test_wrist_pixels_validate_both_tips_on_a_confirmed_exposure(tmp_path):
         buf = io.BytesIO()
         Image.fromarray(x).save(buf, format="JPEG", quality=80)
         data = buf.getvalue()
-        t = 900 + 33 * i
+        t = 540 + 125 * i if slow else 900 + 33 * i
         images[data] = SimpleNamespace(stream=8, sequence=i, delivery=i, captured_ns=int(t * 1e6),
                                        ready_ns=0, received_ns=0, forwarded_ns=0)
         packets.append((None, 0, data))
         draws.append(dict(stream=8, panel=2, sequence=i, delivery=i, capture=t, clockOffset=880,
                           arrived=t - 890, decoded=t - 886, drawn=t - 876, confirmed=t - 865))
     trials = dict(clock="host", events=[dict(onset_ms=1000, sequence=4)])
+    if slow:
+        trials.update(period_s=2.019, pixel_baseline_ms=500)
     report = dict(check="latency", renderer="stage", task="lift_tube",
                   browser=dict(hostTimeOriginMs=900), packet_gaps=dict(grip_trials=trials))
     path = save_frames(tmp_path, "test", {2: packets}, {}, report, images.get, draws=draws)
     event, = measure(path)["events"]
     assert event["sequence"] == 5 and event["sequence_delta"] == 1
     assert event["inward_px"] == [3, 4]
-    assert event["capture_ms"] == 65 and event["draw_ms"] == 89 and event["confirmed_ms"] == 100
+    onset_to_capture = 165 if slow else 65
+    assert event["capture_ms"] == onset_to_capture
+    assert event["draw_ms"] == onset_to_capture + 24 and event["confirmed_ms"] == onset_to_capture + 35
     missing = save_frames(tmp_path, "missing", {2: packets[:4] + packets[5:]}, {}, report, images.get, draws=draws)
     with pytest.raises(ValueError, match="Missing observer"):
         measure(missing)

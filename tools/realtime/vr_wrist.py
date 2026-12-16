@@ -33,8 +33,8 @@ def fingertips(jpeg):
                      np.median(480 + right[valid].argmax(axis=1))])
 
 
-def visible_response(rows, archive, onset, cutoff=1):
-    views = [(t - onset, name, row) for t, name, row in rows if onset - 300 <= t < onset + 500]
+def visible_response(rows, archive, onset, cutoff=1, *, baseline_ms=300):
+    views = [(t - onset, name, row) for t, name, row in rows if onset - baseline_ms <= t < onset + 500]
     if any(name is None for _, name, _ in views):
         raise ValueError("Missing observer JPEG for a confirmed wrist frame in the trial")
     baseline = [fingertips(archive.read(name)) for dt, name, _ in views if dt < 0]
@@ -64,9 +64,12 @@ def measure(path):
         report = json.loads(z.read("metrics.json"))
         if (report["check"], report["renderer"], report["task"]) != ("latency", "stage", "lift_tube"):
             raise ValueError("Use --check latency --renderer stage --task lift_tube --save-frames NAME")
-        pulses = report["packet_gaps"]["grip_trials"]["events"]
-        if not pulses or report["packet_gaps"]["grip_trials"].get("clock") != "host":
+        trials = report["packet_gaps"]["grip_trials"]
+        pulses = trials["events"]
+        if not pulses or trials.get("clock") != "host":
             raise ValueError("Expected gripper pulses measured with the local browser time origin")
+        # The original 1.719 s pulse train had a shorter settled interval.
+        baseline_ms = trials.get("pixel_baseline_ms", 300)
 
         def wrist(name):
             for row in csv.DictReader(io.StringIO(z.read(name).decode())):
@@ -85,7 +88,7 @@ def measure(path):
             raise ValueError("Expected strictly increasing right wrist exposure times")
         events = []
         for i, pulse in enumerate(pulses):
-            event = visible_response(rows, z, pulse["onset_ms"])
+            event = visible_response(rows, z, pulse["onset_ms"], baseline_ms=baseline_ms)
             event.update(index=i, sequence_delta=event["sequence"] - pulse["sequence"])
             events.append(event)
         intervals = {}
@@ -93,7 +96,8 @@ def measure(path):
             values = [event[key] for event in events]
             stats = np.percentile(values, [0, 50, 95, 100]).tolist()
             intervals[key] = dict(zip(("min", "median", "p95", "max"), stats))
-    return dict(archive=Path(path).name, samples=len(events), interval_ms=intervals, events=events)
+    return dict(archive=Path(path).name, samples=len(events), pixel_baseline_ms=baseline_ms,
+                interval_ms=intervals, events=events)
 
 
 if __name__ == "__main__":

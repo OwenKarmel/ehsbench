@@ -92,7 +92,10 @@ class GripPulses:
 
     count = 24
     start = 1.35
-    period = 1.719  # Let the fingers settle, then sample a new phase of both clocks.
+    # Allow at least three stable wrist exposures even at 8 Hz, while
+    # sampling different phases of the control and leader clocks.
+    period = 2.019
+    pixel_baseline_ms = 500
     end = start + count * period
     duration = int(end) + 4
 
