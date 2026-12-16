@@ -89,3 +89,17 @@ def test_shutdown_passes_failure_to_kit_before_it_exits(failed):
     _shutdown(lambda robot: robot.close(), app, app, failed)
     assert calls == [int(failed)]
     assert app.close is original
+
+
+def test_command_check_can_compare_untraced_run_with_full_trace(tmp_path):
+    from ehsbench.arena.benchmark_oracle import check_commands
+
+    stock = tmp_path / "trace.npz"
+    samples = {"actions": np.ones((2, 5)), "outcomes": np.ones((2, 3), np.uint8)}
+    np.savez(stock, **samples, **{"physics.robot.links": np.ones((16, 13, 7))})
+    assert check_commands(samples, stock) == {}
+    samples["outcomes"][0, 2] = 0
+    assert check_commands(samples, stock) == {"outcomes": {"first": 0, "max_abs": 1.}}
+    samples["actions"][1, 1] = np.inf
+    with pytest.raises(RuntimeError, match="Non-finite"):
+        check_commands(samples, stock)

@@ -109,12 +109,13 @@ tools/realtime/oracle-docker.sh --baseline banana_in_bowl --placement-seed 0 \
 tools/realtime/oracle-docker.sh banana_in_bowl --placement-seed 0 \
     --out .cache/check-banana --trace --reference .cache/stock-banana/trace.npz
 tools/realtime/oracle-docker.sh banana_in_bowl --placement-seed 0 \
-    --out .cache/fast-banana --require-success --require-realtime
+    --out .cache/fast-banana --reference-commands .cache/stock-banana/trace.npz \
+    --require-success --require-realtime
 ```
 
 The first two runs check physics and actions at every step, including a separate trace of the settling motion. The comparison uses exact numeric equality. Read `differences` in `benchmark.json` if comparison fails. A policy can succeed even if an individual sample differs. In particular, very small differences in summed normal and tangential contact sensor readings also occurred across separate stock runs. Repeat the stock run with the same reference to measure that variability. Use `--trace` instead of `--trace-forces` on the baseline for a motion and action check without the additional force readbacks.
 
-The final run measures throughput without tracing. The clock starts at the first command, includes subsequent policy decisions, camera rendering and saving, and ends with the last step or saved frame. Startup, settling, the first policy decision and final report generation are outside that interval. The report lists setup time and any layout precomputation. The top-level step times cover the simulator call. The `cycle` summary and `cycle_s` in `timing.npz` include the command loop through the next policy decision. The final interval ends when the last step or save completes. The total step count, per-step timings and complete RGB files are retained. Use a Python installation with NumPy at the repository root to check saved images separately.
+The final run measures throughput without physics tracing. It records policy actions and outcomes in `timing.npz`. The `--reference-commands` check compares them with stock and checks the saved score and settings when a sibling `benchmark.json` is available. It reads the reference only after the live policy finishes. This check covers control decisions and outcomes. Use the full trace pair above to check physics. The clock starts at the first command, includes subsequent policy decisions, camera rendering and saving, and ends with the last step or saved frame. Startup, settling, the first policy decision and final report generation are outside that interval. The report lists setup time and any layout precomputation. The top-level step times cover the simulator call. The `cycle` summary and `cycle_s` in `timing.npz` include the command loop through the next policy decision. The final interval ends when the last step or save completes. The total step count, per-step timings and complete RGB files are retained. Use a Python installation with NumPy at the repository root to check saved images separately.
 
 ```bash
 python -m ehsbench.arena.oracle_frames .cache/check-banana --reference .cache/stock-banana

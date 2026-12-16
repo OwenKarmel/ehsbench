@@ -37,6 +37,15 @@ def check_trace(samples, count, reference):
         return compare(samples, data, compare_prefix=True)
 
 
+def check_commands(commands, reference):
+    """Compare only decision-rate data. The archive may include full substep traces."""
+    if not np.isfinite(commands["actions"]).all():
+        raise RuntimeError("Non-finite control action")
+    with np.load(reference, allow_pickle=False) as data:
+        expected = {key: data[key] for key in ("actions", "outcomes")}
+    return compare(commands, expected, compare_prefix=True)
+
+
 def _proxy(env):
     scene = env.unwrapped.scene
     return SimpleNamespace(env=env, arms=scene.articulations, scene=scene, _objects=lambda: list(scene.rigid_objects))
@@ -140,25 +149,24 @@ class Monitor:
                       step_s=sum(self.costs), mean_ms=1000 * float(np.mean(self.costs)),
                       p95_ms=1000 * float(np.percentile(self.costs, 95)), max_ms=1000 * max(self.costs),
                       camera_reads=len(self.frames), frames_saved=len(self.saved), camera_s=sum(self.frames), result=result)
+        commands = dict(actions=np.stack(self.actions), outcomes=np.asarray(self.outcomes, dtype=np.uint8))
         if self.sampling:
-            self.samples.update(actions=np.stack(self.actions), outcomes=np.asarray(self.outcomes, dtype=np.uint8))
+            self.samples.update(commands)
             if self.args.trace:
                 np.savez(self.args.out / "trace.npz", **self.samples)
             report["differences"] = check_trace(self.samples, count, self.args.reference)
             report["differences"].update({f"settling.{k}": v for k, v in self.settling.items()})
-            if self.args.reference:
-                recorded = self.args.reference.with_name("benchmark.json")
-                if recorded.is_file():
-                    other = json.loads(recorded.read_text())
-                    if other.get("placement_seed") != self.args.placement_seed:
-                        report["differences"]["placement_seed"] = {
-                            "expected": other.get("placement_seed"), "actual": self.args.placement_seed,
-                        }
-                    for key in ("task", "seed", "cameras", "joints", "objects", "dt", "decimation",
-                                "max_position", "max_velocity", "partitions", "result"):
-                        if report[key] != other[key]:
-                            report["differences"][key] = {"expected": other[key], "actual": report[key]}
-        np.savez(self.args.out / "timing.npz", step_s=self.costs, camera_s=self.frames, cycle_s=cycles)
+        elif self.args.reference_commands:
+            report["differences"] = check_commands(commands, self.args.reference_commands)
+            report["command_comparison"] = True
+        reference = self.args.reference or self.args.reference_commands
+        if reference and (recorded := reference.with_name("benchmark.json")).is_file():
+            other = json.loads(recorded.read_text())
+            for key in ("task", "seed", "placement_seed", "embodiment", "cameras", "joints", "objects", "dt",
+                        "control_hz", "decimation", "render_interval", "max_position", "max_velocity", "partitions", "result"):
+                if report[key] != other.get(key):
+                    report["differences"][key] = {"expected": other.get(key), "actual": report[key]}
+        np.savez(self.args.out / "timing.npz", step_s=self.costs, camera_s=self.frames, cycle_s=cycles, **commands)
         print("Oracle benchmark", json.dumps(report, sort_keys=True), flush=True)
         (self.args.out / "benchmark.json").write_text(json.dumps(report, indent=2) + "\n")
         self.failed = (result["status"] != "scored" or bool(report.get("differences"))
@@ -210,14 +218,12 @@ class Monitor:
                 self.begins.append(self.start)
             else:
                 self.begins.append(time.perf_counter())
-            if self.sampling:
-                self.actions.append(np.asarray(action.data).copy())
+            self.actions.append(np.asarray(action.data).copy())
             before = time.perf_counter()
             result = step(robot, action)
             self.end = time.perf_counter()
             self.costs.append(self.end - before)
-            if self.sampling:
-                self.outcomes.append((result.terminated, result.truncated, result.info["success"]))
+            self.outcomes.append((result.terminated, result.truncated, result.info["success"]))
             return result
 
         def measured_read(robot):
@@ -267,13 +273,19 @@ def main():
     parser.add_argument("--trace", action="store_true", help="Save all physics samples and control actions")
     parser.add_argument("--trace-forces", action="store_true",
                         help="also trace every link wrench and each existing sensor's normal and friction forces")
-    parser.add_argument("--reference", type=Path, help="Compare with a fresh stock trace, without replaying actions")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--reference", type=Path, help="Compare with a fresh stock trace, without replaying actions")
+    group.add_argument("--reference-commands", type=Path,
+                       help="Check the stock actions, outcomes and result without tracing physics")
     parser.add_argument("--require-realtime", action="store_true")
     parser.add_argument("--require-success", action="store_true")
     args = parser.parse_args()
     if args.trace_forces:
         args.trace = True
-    if args.reference and args.out.resolve() == args.reference.parent.resolve():
+    if args.trace and args.reference_commands:
+        parser.error("Use --reference for physics comparisons, or omit --trace for command-only checks")
+    reference = args.reference or args.reference_commands
+    if reference and args.out.resolve() == reference.parent.resolve():
         parser.error("Choose a separate output directory for the comparison run")
     from mrrobo.harbor.oracle_episode import main as oracle
 
