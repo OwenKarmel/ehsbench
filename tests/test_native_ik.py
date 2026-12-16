@@ -105,3 +105,23 @@ def test_native_joint_stop_and_cycle_phase(helper, monkeypatch):
         expected = baseline.solve(pos, rot, q, n)
         for actual, reference in zip(fast.solve(pos, rot, q, n), expected):
             np.testing.assert_array_equal(actual, reference)
+
+
+def test_native_error_angle_keeps_scipy_projection_and_reflection_checks(helper, monkeypatch):
+    monkeypatch.setenv("EHSBENCH_REALTIME", str(helper))
+    monkeypatch.setenv("EHSBENCH_NATIVE_IK", "1")
+    fast = rig.arm_ik("left")
+    assert fast._native is not None
+    monkeypatch.setenv("EHSBENCH_NATIVE_IK", "0")
+    slow = rig.arm_ik("left")
+    q = np.asarray(rig.HOME_Q["left"], dtype=float)[:6]
+    pos, rot = slow.fk(q)
+    for error in (0., 1e-15, 1e-10, 0.04):
+        target = rot.copy()
+        target[:, 0] += error * target[:, 1]
+        for actual, expected in zip(fast.solve(pos, target, q, 1), slow.solve(pos, target, q, 1)):
+            np.testing.assert_array_equal(actual, expected)
+    reflected = rot @ np.diag([1., 1., -1.])
+    for solver in (slow, fast):
+        with pytest.raises(ValueError, match="determinant"):
+            solver.solve(pos, reflected, q, 1)

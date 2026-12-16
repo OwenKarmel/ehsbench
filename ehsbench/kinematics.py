@@ -26,6 +26,7 @@ from scipy.spatial.transform import Rotation
 
 from .robot import ARM_JOINTS, MJCF, READY
 
+_IDENTITY = np.eye(3)
 SITE = "pinch"
 REFERENCE_BASE = (-0.30, 0.0, 0.824)
 """The base pose tests/data's MuJoCo values were recorded at (the single-arm pickup task's); the default here."""
@@ -178,7 +179,17 @@ class ArmIK:
         if solved is None:
             solved = self._iterate(target_pos, target_rot, qpos, iters)
         pos, rot = self.fk(solved)
-        angle = Rotation.from_matrix(rot.T @ target_rot).magnitude()
+        relative = rot.T @ target_rot
+        # For the pinned SciPy wheel this stricter orthogonality check and a
+        # positive determinant guarantee no projection would be requested.
+        # Keep SciPy's ordinary validation for noisy or reflected targets.
+        if (self._native is not None and type(relative) is np.ndarray
+                and relative.shape == (3, 3) and relative.dtype == np.float64
+                and np.abs(relative @ relative.T - _IDENTITY).max() < 1e-13
+                and np.linalg.det(relative) > 0):
+            angle = Rotation.from_matrix(relative, assume_valid=True).magnitude()
+        else:
+            angle = Rotation.from_matrix(relative).magnitude()
         return solved, float(np.linalg.norm(target_pos - pos)), float(angle)
 
     def _iterate(self, target_pos, target_rot, qpos, iters):
