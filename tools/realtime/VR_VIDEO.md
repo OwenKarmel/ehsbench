@@ -51,6 +51,11 @@ original 3D spectator during a demo. To see just the camera feeds during both de
 `http://localhost:8442/?view=cameras&demo=cameras&video=1`. The root URL retains the 3D bench. Remove `video=1`
 for normal use without the overlay or timing fences.
 
+Try `http://localhost:8442/?view=cameras&demo=cameras&hz=90&video=1&report=1` to request a 90 Hz
+session while recording headset statistics. Each 30 FPS image can then span three refreshes.
+Leave out `hz` to use the headset default or try `&hz=72` if 90 Hz is too demanding. Unsupported
+requests leave the rate unchanged. Check the measured `xrFps` separately from the nominal rate.
+
 Use `http://localhost:8442/?view=cameras&video=1&report=1` to see the actual headset's measurements on the
 leader terminal. Keep moving through several five-second intervals and inspect the JSON lines starting with
 `[vr] video`. They contain scene and input rates, then main, left wrist and right wrist camera metrics.
@@ -141,6 +146,8 @@ VR_INPUT_HZ=90 VR_BROWSER_GPU=1 VR_EYE_SIZE=1440 tools/realtime/vr-docker.sh --c
 tools/realtime/vr-docker.sh --check switch --browser
 tools/realtime/vr-docker.sh --check demo --task pick_place_bottle --browser
 VR_DOWN_MBPS=100 VR_RTT_MS=10 tools/realtime/vr-docker.sh --check teleop --browser
+VR_DOWN_MBPS=30 VR_RTT_MS=10 VR_STALL_MS=600 VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 \
+    tools/realtime/vr-docker.sh --check teleop --cycles 4 --browser --save-frames recovery1
 ```
 
 For teleoperation and lift with `--browser`, the test drives virtual grip poses in Chromium. The WebXR client
@@ -148,6 +155,7 @@ transforms and sends controller input through its ordinary code. A separate prot
 and state. The teleoperation test requires movement of both arms and grippers and a top → side → top cycle.
 Use `--cycles 10` for one minute of continuous two-arm control and 20 camera switches. Each cycle takes
 six seconds. Choose a task long enough for the requested motion. Only the `teleop` check accepts `--cycles`.
+For the 120 s `open_tube` episode, `--cycles 19` leaves time to start and finish the trial.
 
 The right-hand lift replays hand poses derived from a successful seed-zero reference. It uses the running leader's
 IK, ROS control path, ordinary follower and task score. It requires a measured 15 cm rise. The hand trajectory
@@ -195,6 +203,11 @@ Set `VR_BROWSER_GPU=1` in a GPU check to draw the virtual stereo scene in headle
 Confirm the device name under `browser.renderer`. This adds work to the workstation GPU, unlike a separate
 headset. It has no effect on the CPU-only `--video-bench` command or a live headset.
 Try `VR_SYNC_PANELS=0` to compare independent display, or `VR_RTT_MS` and `VR_DOWN_MBPS` to emulate a link.
+With a positive `VR_DOWN_MBPS`, set `VR_STALL_MS` between 1 and 1000 to pause browser downlink traffic
+four seconds after the first running status. The uplink and separate observer stay connected. Under
+`browser.downlink_pause.panels`, `completion_gap_ms` spans the interruption. After traffic resumes,
+`first_completion_ms` measures time to any completed image and `first_new_exposure_ms` measures time to
+one captured after resumption. Also check `maxOldestVisibleMs` for the worst age of a held frame.
 Use `VR_HEADSET_REPORT=1` in a browser check to include the video overlay and send reports to the host.
 These options affect the test browser. They do not change the camera calibration or production server.
 
