@@ -350,18 +350,31 @@ class EHSBenchEnv:
         return self._read_state()
 
     def images(self, cameras=rig.CAMERAS) -> dict[str, np.ndarray]:
-        """Render now and return each camera's RGB image (480, 640, 3) uint8."""
+        """Return an owned (480, 640, 3) uint8 RGB snapshot for each camera."""
         if not self.cameras_on:
             return {}
         env = self.env.unwrapped
         env.sim.set_setting("/physics/fabricUpdateTransformations", True)
         env.sim.render()
         env.sim.render()   # twice: the first picks up the new transforms, the second the materials (RTX warm-up)
+        cameras = tuple(cameras)
+        sensors = [self.scene.sensors[f"{name}_camera"] for name in cameras]
+        # Prepare all wrist and fixed poses before RTX pumps Kit. All C270
+        # views have the same dimensions. Take one owned host snapshot so
+        # the JPEG worker can read it while the next tick is in flight.
+        batch = sensors and getattr(type(sensors[0]), "update_batch", None)
+        if (self.realtime is not None and batch and len(set(cameras)) == len(cameras)
+                and all(getattr(c, "supports_batch_update", False) and c.cfg.update_period == 0 for c in sensors)):
+            import torch
+
+            batch(sensors, dt=0.0)
+            snapshot = _np(torch.stack([_t(c.data.output["rgb"])[0, ..., :3] for c in sensors]))
+            return dict(zip(cameras, snapshot))
         images = {}
-        for name in cameras:
-            camera = self.scene.sensors[f"{name}_camera"]
+        for name, camera in zip(cameras, sensors):
             camera.update(dt=0.0, force_recompute=True)
-            images[name] = _np(camera.data.output["rgb"])[0, ..., :3]
+            rgb = _t(camera.data.output["rgb"])[0, ..., :3]
+            images[name] = rgb.detach().to("cpu", copy=True).numpy()
         return images
 
     def close(self, *, exit_code: int = 0) -> None:

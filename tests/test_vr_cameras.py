@@ -113,3 +113,40 @@ def test_match_render_device_by_pci_address_even_when_ordinals_differ(tmp_path):
     for ambiguous in ("", "-1", "GPU-not-found"):
         with pytest.raises(ValueError):
             select(ambiguous, devices)
+
+
+@pytest.mark.parametrize("realtime, batch_capable", [(False, True), (True, True), (True, False)])
+def test_native_snapshots_survive_sensor_reuse(realtime, batch_capable):
+    torch = pytest.importorskip("torch")
+    from ehsbench.arena.env import EHSBenchEnv
+
+    events = []
+
+    class Camera:
+        cfg = SimpleNamespace(update_period=0)
+        supports_batch_update = batch_capable
+
+        def __init__(self, value):
+            self.data = SimpleNamespace(output={"rgb": torch.full((1, 2, 4, 4), value, dtype=torch.uint8)})
+
+        @staticmethod
+        def update_batch(sensors, dt):
+            assert dt == 0 and len(sensors) == 2
+            events.append("batch")
+
+        def update(self, dt, force_recompute):
+            assert dt == 0 and force_recompute
+            events.append("single")
+
+    sensors = {"top_camera": Camera(4), "side_camera": Camera(9)}
+    sim = SimpleNamespace(render=lambda: None, set_setting=lambda *a: None)
+    env = SimpleNamespace(env=SimpleNamespace(unwrapped=SimpleNamespace(sim=sim)),
+                          scene=SimpleNamespace(sensors=sensors), cameras_on=True,
+                          realtime=object() if realtime else None)
+    before = EHSBenchEnv.images(env, ("side", "top"))
+    assert events == (["batch"] if realtime and batch_capable else ["single", "single"])
+    for camera in sensors.values():
+        camera.data.output["rgb"].zero_()
+    assert list(before) == ["side", "top"]
+    assert before["top"].shape == (2, 4, 3)
+    assert (before["top"] == 4).all() and (before["side"] == 9).all()

@@ -221,6 +221,9 @@ def make_backend_class():
                     self._worker = StageCameras(self._export(), self.cameras, self.jpeg_quality, self.render_device)
                     print(f"[ehsbench] VR cameras on {self._worker.device}", flush=True)
                 else:
+                    # Compile RTX shaders during setup, just as the stage
+                    # worker does. Do not send a reset image into the episode.
+                    self.env.images(self.cameras)
                     self._worker = LatestFrames(lambda images: encode(images, self.jpeg_quality))
             self._action = self.env.home.copy()
             self._won = self._ended = False
@@ -288,9 +291,7 @@ def make_backend_class():
                 if self.renderer == "stage":
                     self._worker.submit(self.scene_state()["bodies"], captured_at=now)
                 else:
-                    # A sensor may reuse its arrays on the next render.
-                    images = self.env.images(self.cameras)
-                    self._worker.submit({name: rgb.copy() for name, rgb in images.items()}, captured_at=now)
+                    self._worker.submit(self.env.images(self.cameras), captured_at=now)
             return frames
 
         def _close_cameras(self):
