@@ -6,6 +6,8 @@ motion on ROS separately from packets received over the WebXR protocol.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import io
 import json
 import math
@@ -34,8 +36,12 @@ def check(condition, message):
 
 
 class Client(FakeHeadset):
-    def __init__(self, url, mode, task, switch=False, gesture=None):
-        super().__init__(url, self.input, rate=float(os.environ.get("VR_INPUT_HZ", "72")))
+    def __init__(self, url, mode, task, switch=False, gesture=None, browser=False):
+        # In browser teleop the protocol client only watches. Only the real
+        # application running inside Chromium will send controller messages.
+        drive = browser and mode == "teleop"
+        super().__init__(url, None if drive else self.input, rate=float(os.environ.get("VR_INPUT_HZ", "72")),
+                         immersive=not drive)
         self.mode = mode
         self.gesture = gesture
         self.menu = [{"task": "lift_bottle"}, {"mode": "demo"}] if switch else []
@@ -51,7 +57,9 @@ class Client(FakeHeadset):
         now = monotonic()
         if self.first is not None and self.end is None:
             self.input_times.append(now)
-        t = now - self.start_at if self.start_at is not None else -1.
+        return self.hands(now - self.start_at if self.start_at is not None else -1.)
+
+    def hands(self, t):
         if self.gesture is not None:
             return self.gesture(t)
         phase = max(0., t - 1)
@@ -103,6 +111,38 @@ class Client(FakeHeadset):
             pass
 
 
+def run_browser(client):
+    """A simulated headset confined to the test container's loopback.
+
+    Feed grip-space poses into the test XR session. The app still has to
+    sample the controllers, transform poses, and send input over WSS. The
+    ordinary leader solves IK and the follower checks task success.
+    """
+    from tools.browser_video import observe, open_browser, wait_for_video
+
+    # Limit software rendering threads on hosts with many cores. This only
+    # changes the new thread and its child processes, never the simulator.
+    if cpus := os.environ.get("VR_BROWSER_CPUS"):
+        os.sched_setaffinity(0, {int(i) for i in cpus.split(",")})
+    eye_size = int(os.environ.get("VR_EYE_SIZE", "384"))
+    if not 1 <= eye_size <= 4096 or not 1 <= client.rate <= 240:
+        raise ValueError("Invalid simulated headset dimensions or refresh rate")
+    with ExitStack() as stack:
+        page = open_browser(stack, client.base_url + "/", "cameras", xr_hz=client.rate,
+                            eye_size=eye_size, camera_demo=True, timeout=90)
+        if client.mode == "teleop":
+            page.wait_for_function("""task => benchDebug.status?.state === 'ready' &&
+                benchDebug.status.mode === 'teleop' && benchDebug.status.task === task &&
+                benchDebug.armVisuals.length === 2""", arg=client.task)
+            wait_for_video(page)
+            hz, duration = 240, 23 if client.gesture else 10
+            track = [client.hands(i / hz) for i in range(hz * duration)]
+            page.evaluate("track => { window.probe.track = track; }", dict(hz=hz, samples=track))
+        report = observe(page, episode=True, seconds=None, timeout=480)
+        report.update(simulated_xr=True, eye_size=eye_size, target_hz=client.rate)
+        return report
+
+
 def gaps(times):
     check(len(times) > 1, "Insufficient samples for timing")
     intervals = 1000 * np.diff(times)
@@ -145,7 +185,10 @@ def main(check_mode, camera_hz=30.):
     node.create_subscription(String, common.STATUS_TOPIC, lambda m: status.update(json.loads(m.data)), 10)
     node.create_subscription(JointState, common.FOLLOWER_TOPIC, observe, common.sensor_qos())
     node.create_subscription(String, common.SCENE_STATE_TOPIC, scene, common.sensor_qos())
-    client = Client(url, mode, task, switch, gesture)
+    browser = os.environ.get("VR_CHECK_BROWSER") == "1"
+    client = Client(url, mode, task, switch, gesture, browser)
+    workers = ExitStack()
+    browser_run = browser_report = None
     cameras = {name: [] for name in ("top", "left_wrist", "right_wrist", "side")}
 
     def camera_message(msg):
@@ -167,6 +210,8 @@ def main(check_mode, camera_hz=30.):
         # advertised the expected task on this container's ROS domain.
         while monotonic() < deadline and not client.finished:
             rclpy.spin_once(node, timeout_sec=0.1)
+            if browser_run and browser_run.done():
+                browser_run.result()  # Propagate page errors promptly.
             if not started and status.get("task") == task and monotonic() >= retry_at:
                 check(status["mode"] == initial_mode, "Unexpected follower mode")
                 # The follower and leader initialize independently.
@@ -184,9 +229,14 @@ def main(check_mode, camera_hz=30.):
                 client.start()
                 check(client.connected.wait(10), "Could not connect to the VR leader")
                 started = True
+                if browser:
+                    pool = workers.enter_context(ThreadPoolExecutor(max_workers=1))
+                    browser_run = pool.submit(run_browser, client)
         check(client.finished, "No episode result reached the simulated headset")
         check(not client.menu and status.get("task") == client.task and status.get("mode") == mode,
               "The follower did not enter the requested scene and mode")
+        if browser_run:
+            browser_report = browser_run.result(timeout=10)
         mesh = json.loads(fetch(url, "/scene.json"))
         check(len(fetch(url, "/scene.bin")) == mesh["binaryBytes"], "Incomplete headset geometry")
     finally:
@@ -194,6 +244,7 @@ def main(check_mode, camera_hz=30.):
             client.stop()
         node.destroy_node()
         rclpy.shutdown()
+        workers.close()
     check(len(joints) > 60 and heights, "Missing follower state")
     q = np.asarray(joints)
     check(q.shape[1] == 15 and np.isfinite(q).all(), "Invalid two-arm joint state")
@@ -201,7 +252,14 @@ def main(check_mode, camera_hz=30.):
     span = client.end - client.first
     joint_hz = (len(joints) - 1) / (q[-1, 0] - q[0, 0])
     panels = {}
-    timing = dict(follower=gaps(q[:, 0]), states=gaps(client.state_times), inputs=gaps(client.input_times))
+    timing = dict(follower=gaps(q[:, 0]), states=gaps(client.state_times))
+    if browser and mode == "teleop":
+        input_hz = browser_report["sentInputHz"]
+        timing["inputs"] = dict(samples=browser_report["inputs"], p95_ms=browser_report["p95InputGapMs"],
+                                jitter_ms=browser_report["inputJitterMs"])
+    else:
+        input_hz = len(client.input_times) / span
+        timing["inputs"] = gaps(client.input_times)
     # Decode after the timed interval so validation cannot delay the network reader.
     published = [item for packets in cameras.values() for item in packets]
     # A demo can already be running while the headset downloads the scene.
@@ -245,7 +303,8 @@ def main(check_mode, camera_hz=30.):
                   packet_gaps=timing, panel_changes=changes, controller_target_hz=client.rate,
                   panel_target_hz=target, video=video,
                   joint_motion=motion.tolist(), vessel_rise_m=max(heights) - heights[0],
-                  controller_hz=len(client.input_times) / span, triangles=mesh["triangles"], result=client.status["message"])
+                  controller_hz=input_hz, browser=browser_report,
+                  triangles=mesh["triangles"], result=client.status["message"])
     print("EHSBench VR check", json.dumps(report, sort_keys=True), flush=True)
     check(min(joint_hz, step_hz) > 29.0, "Follower did not sustain the paced 30 Hz control rate")
     check(report["state_hz"] > 45, "Fewer than 45 state packets per second")
@@ -255,6 +314,12 @@ def main(check_mode, camera_hz=30.):
           f"Expected three active {target:g} Hz panels")
     check(all(v["repeats"] == 0 and "p95_age_ms" in v for v in video.values()),
           "Duplicate, out-of-order or unstamped images")
+    if browser_report:
+        check(browser_report["task"] == client.task and browser_report["state"] == "result",
+              "Browser ended on a different task or before the result")
+        check(all((p["activeDrawnFps"] or 0) >= .95 * target and not (p["errors"] or p["duplicates"] or p["outOfOrder"])
+                  and p["p95CaptureToDrawMs"] is not None for p in browser_report["panels"]),
+              "Browser dropped too many frames, drew stale images, or could not measure frame age")
     if mode == "demo":
         check("DEMO: TASK COMPLETE" in report["result"], "The simulated robot did not complete its task")
         if task.startswith("lift_"):

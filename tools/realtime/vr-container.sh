@@ -26,14 +26,16 @@ if [[ ${1:-} == --check ]]; then
     fi
 fi
 usage() {
-    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N]" >&2
+    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift] [--browser]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N]" >&2
     exit 2
 }
 # Split leader and sensor options. All other live options go to the follower.
 options=()
+browser=0
 task=lift_tube
 while (($#)); do
     case "$1" in
+        --browser) [[ -n $test_mode ]] || usage; browser=1; shift ;;
         --camera-hz|--stream-fps|--jpeg-quality|--renderer|--render-device|--task)
             [[ $# -ge 2 ]] || usage
             case "$1" in
@@ -68,6 +70,21 @@ if [[ -n $test_mode ]]; then
     else
         set -- "$@" --mode "$test_mode" --max-episodes 1
     fi
+    # Browser checks are optional and run on this container's loopback.
+    # Keep these libraries out of the live leader and the Kit interpreter.
+    probe_env=()
+    if [[ $browser == 1 ]]; then
+        cache="$root/.cache/vr-browser"
+        probe_env+=(VR_CHECK_BROWSER=1)
+        if [[ -d "$cache/python" ]]; then
+            probe_env+=("PYTHONPATH=$cache/python:$PYTHONPATH" "PLAYWRIGHT_BROWSERS_PATH=$cache/ms"
+                        "LD_LIBRARY_PATH=$cache/lib:$LD_LIBRARY_PATH")
+        fi
+        env "${probe_env[@]}" python -c 'from playwright.sync_api import sync_playwright' || {
+            echo "Browser check requires Playwright and Chromium. See tools/realtime/README.md." >&2
+            exit 2
+        }
+    fi
     export CAMERA_HZ="$camera_hz" STREAM_FPS="$stream_fps" VR_CHECK_TASK="$task"
 fi
 python tools/realtime/preflight.py
@@ -101,7 +118,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 if [[ -n $test_mode ]]; then
-    python tools/realtime/check_vr.py "$test_mode" "$camera_hz" &
+    env "${probe_env[@]}" python tools/realtime/check_vr.py "$test_mode" "$camera_hz" &
     client=$!
     children+=("$client")
     wait -n -p done_pid "${children[@]}"

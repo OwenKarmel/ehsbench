@@ -11,12 +11,15 @@ cache="${EHSBENCH_HOST_CACHE:-$root/.cache}"
 # Keep the empty mount point in a fresh checkout even with an external cache.
 mkdir -p "$root/.cache" "$cache"
 cache="$(realpath "$cache")"
+if [[ ${1:-} == --prepare-browser ]]; then
+    exec "$root/tools/realtime/vr-browser.sh" "$cache" "$image"
+fi
 if [[ ! -f "$mrrobo/mrrobo/embodiments/ehsbench_oracle.py" ]] ||
    [[ ${1:-} != --check-policy && ! -f "$vrlb/vr_leader_bench/vr/stage.py" ]]; then
     echo "Set VRLB and MRROBO to the spectator-enabled vr-leader-bench and MrRobo checkouts." >&2
     exit 2
 fi
-if [[ ${1:-} != --benchmark && ${1:-} != --prepare && ! -f "$vrlb/vr_leader_bench/ros/video.py" ]]; then
+if [[ ${1:-} != --benchmark && ${1:-} != --prepare && ${1:-} != --check-policy && ! -f "$vrlb/vr_leader_bench/ros/video.py" ]]; then
     echo "Set VRLB to a vr-leader-bench checkout with the independent video publisher (--stream-fps)." >&2
     exit 2
 fi
@@ -56,7 +59,7 @@ exec docker run --rm --init "${name[@]}" "${runtime_mounts[@]}" --gpus all --shm
     -v "$vrlb:/work/vrlb:ro" -v "$mrrobo:/opt/mrrobo:ro" -w /tmp \
     -e EHSBENCH_DISABLE_VIEWPORT -e EHSBENCH_PHYSX -e EHSBENCH_RENDER_GPU -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID \
     -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" \
-    -e CAMERA_HZ -e STREAM_FPS -e JPEG_QUALITY -e VR_INPUT_HZ \
+    -e CAMERA_HZ -e STREAM_FPS -e JPEG_QUALITY -e VR_INPUT_HZ -e VR_EYE_SIZE -e VR_BROWSER_CPUS \
     -e VR_HOST="${VR_HOST:-127.0.0.1}" -e VR_PORT="${VR_PORT:-8443}" -e VR_LOCAL_PORT="${VR_LOCAL_PORT:-8442}" \
     -e ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-137}" -e ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST \
     -e OMNI_KIT_ACCEPT_EULA -e OMNI_KIT_ALLOW_ROOT=1 -e OMNI_KIT_DISABLE_CREDENTIALS=1 -e OMNICLIENT_NOHUB=1 \
