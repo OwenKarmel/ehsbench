@@ -42,6 +42,7 @@ import numpy as np
 from . import rig, robot
 from .tasks import TASKS, lifted, success
 
+DEFAULT_CAMERA_HZ = 30.0
 DEFAULT_POLICY = "ehsbench.vr_oracle:make_policy"   # MrRobo's EHSBench oracle
 
 WIRE_JOINTS = robot.ARM_JOINTS + ("gripper",)
@@ -94,8 +95,8 @@ def make_backend_class():
         tasks = tuple((spec.id, f"{spec.capability.replace('_', ' ')} {spec.variant}".capitalize())
                       for spec in TASKS.values())
 
-        def __init__(self, task: str, arm: str, *, liquid=None, headless=True, cameras=rig.CAMERAS, camera_hz=8.0,
-                     jpeg_quality=80, policy: str = DEFAULT_POLICY, renderer="isaac", render_device=None):
+        def __init__(self, task: str, arm: str, *, liquid=None, headless=True, cameras=rig.CAMERAS, camera_hz=DEFAULT_CAMERA_HZ,
+                     jpeg_quality=80, policy: str = DEFAULT_POLICY, renderer="stage", render_device=None):
             from .arena.env import arm_slice
 
             self.arm = arm
@@ -105,7 +106,8 @@ def make_backend_class():
             self.slice = np.concatenate([np.arange(14)[arm_slice(a)] for a in self.arms])
             self.cameras = tuple(cameras) if camera_hz > 0 else ()
             self.renderer, self.render_device = renderer, render_device
-            self._worker = self._poses = None
+            self._worker = self._poses = self._frame_sink = None
+            self._frame_sequence = 0
             self.camera_period = 1.0 / camera_hz if camera_hz > 0 else float("inf")
             self.jpeg_quality = jpeg_quality
             self.liquid, self.headless = liquid, headless
@@ -221,15 +223,21 @@ def make_backend_class():
             if self._stage is None:
                 return None
             if self._poses is None:
+                self._pose_at = time.perf_counter()
                 self._poses = self._stage.poses()
             return {"bodies": self._poses}
 
+        def set_frame_sink(self, sink):
+            self._frame_sink = sink
+            if self._worker is not None:
+                self._worker.set_sink(sink)
+
         def reset(self, seed: int) -> str:
-            self._state = self.env.reset(seed)
-            self._poses = None
             if self._worker is not None:
                 self._worker.reset()
-            elif self.cameras:
+            self._state = self.env.reset(seed)
+            self._poses = None
+            if self._worker is None and self.cameras:
                 from .vr_cameras import LatestFrames, RtxCameras, StageCameras, encode
 
                 if self.renderer in {"stage", "isaac-worker"}:
@@ -241,6 +249,8 @@ def make_backend_class():
                     # worker does. Do not send a reset image into the episode.
                     self.env.images(self.cameras)
                     self._worker = LatestFrames(lambda images: encode(images, self.jpeg_quality))
+                if self._frame_sink is not None:
+                    self._worker.set_sink(self._frame_sink)
             self._action = self.env.home.copy()
             self._won = self._ended = False
             self._next_frame = 0.0
@@ -302,9 +312,12 @@ def make_backend_class():
             if deadline is not None:
                 self._next_frame = deadline
                 if self.renderer in {"stage", "isaac-worker"}:
-                    self._worker.submit(self.scene_state()["bodies"], captured_at=now)
+                    snapshot = self.scene_state()["bodies"]
+                    now = self._pose_at
                 else:
-                    self._worker.submit(self.env.images(self.cameras), captured_at=now)
+                    snapshot = self.env.images(self.cameras)
+                self._frame_sequence += 1
+                self._worker.submit(snapshot, captured_at=now, sequence=self._frame_sequence)
             return frames
 
         def _close_cameras(self):
@@ -320,18 +333,31 @@ def make_backend_class():
     return _Backend
 
 
+def add_camera_args(parser):
+    parser.add_argument("--renderer", choices=("isaac", "stage", "isaac-worker"), default="stage",
+                        help="Use Isaac RTX in-process, a separate RTX process, or the OpenGL stage renderer.")
+    parser.add_argument("--render-device", help="EGL index, UUID or PCI address for stage. Kit GPU index for isaac-worker.")
+    parser.add_argument("--camera-hz", type=float, default=DEFAULT_CAMERA_HZ,
+                        help="Capture rate (default 30, at most once per control tick, zero disables video).")
+    parser.add_argument("--jpeg-quality", type=int, default=80, help="JPEG quality, 1 to 100 (default 80).")
+    parser.add_argument("--cameras", nargs="*", default=list(rig.CAMERAS), choices=rig.CAMERAS,
+                        help="Cameras to render and publish (none: --cameras with no names).")
+
+
+def check_camera_args(parser, args):
+    if not np.isfinite(args.camera_hz) or args.camera_hz < 0:
+        parser.error("Camera rate must be finite and nonnegative")
+    if not 1 <= args.jpeg_quality <= 100:
+        parser.error("JPEG quality must be in [1, 100]")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--task", choices=sorted(TASKS), default="lift_tube")
     parser.add_argument("--arm", choices=("both",) + tuple(rig.ARMS), default="both",
                         help="The arms the leader drives (both: one per hand); one arm: the other holds home.")
     parser.add_argument("--liquid", choices=("none", "clear", "colored"), help="Override the task's liquid.")
-    parser.add_argument("--renderer", choices=("isaac", "stage", "isaac-worker"), default="isaac",
-                        help="Use Isaac RTX in-process, a separate RTX process, or the OpenGL stage renderer.")
-    parser.add_argument("--render-device", help="EGL index, UUID or PCI address for stage. Kit GPU index for isaac-worker.")
-    parser.add_argument("--camera-hz", type=float, default=8.0, help="Camera frames per second sent to the headset.")
-    parser.add_argument("--cameras", nargs="*", default=list(rig.CAMERAS), choices=rig.CAMERAS,
-                        help="Cameras to render and publish (none: --cameras with no names).")
+    add_camera_args(parser)
     parser.add_argument("--window", action="store_true", help="Open the Isaac Sim window instead of running headless.")
     parser.add_argument("--policy", default=DEFAULT_POLICY, metavar="MODULE:FACTORY",
                         help="The scripted policy demo mode plays: FACTORY(env) -> reset(state), act(state), done, phase.")
@@ -339,10 +365,12 @@ def main(argv=None) -> int:
 
     add_follower_args(parser, record_default=False)
     args = parser.parse_args(argv)
+    check_camera_args(parser, args)
     args.record = False
     args.node_name = f"ehsbench_{args.task}_follower"
     backend = make_backend_class()(args.task, args.arm, liquid=args.liquid, headless=not args.window,
                                    cameras=args.cameras, camera_hz=args.camera_hz, policy=args.policy,
+                                   jpeg_quality=args.jpeg_quality,
                                    renderer=args.renderer, render_device=args.render_device)
     return run_follower(backend, args, f"EHSBench {args.task}, {'both arms' if args.arm == 'both' else args.arm + ' arm'}")
 

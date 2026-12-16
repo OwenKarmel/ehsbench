@@ -26,52 +26,79 @@ def encode(images, quality):
 
 
 class LatestFrames:
-    """One in-flight render, one replaceable request, one completed frame set.
+    """One render in flight, one replaceable request and one optional poll result.
 
-    Neither a slow consumer nor a slow render can create a backlog. A reset
-    invalidates even the work that is already running on the other thread.
+    A registered sink runs immediately on completion, off the simulation thread.
+    Only reset and close synchronize with the sink. Neither a slow render nor a
+    slow consumer can create a backlog or hold the snapshot producer's lock.
     """
 
     def __init__(self, render):
         self._render = render
         self._cv = threading.Condition()
+        self._delivery = threading.Lock()
         self._generation = 0
-        self._request = self._result = self._error = None
-        self._stopping = False
+        self._request = self._result = self._error = self._sink = None
+        self._stopping = self._active = False
         self.submitted = self.completed = self.published = 0
         self.max_age_ms = self.last_age_ms = 0.0
         self.last_ready_ms = self.last_wait_ms = 0.0
         self._thread = threading.Thread(target=self._work, name="vr-cameras", daemon=True)
         self._thread.start()
 
+    def set_sink(self, sink):
+        """Register before submitting. Sink receives JPEGs, sequence, capture and ready times (Unix ns)."""
+        with self._delivery:
+            self._sink = sink
+
     def reset(self):
-        with self._cv:
+        with self._delivery, self._cv:
             self._generation += 1
             self._request = self._result = None
 
-    def submit(self, snapshot, *, captured_at=None):
-        # Ownership of the snapshot transfers to the worker here.
+    def submit(self, snapshot, *, captured_at=None, sequence=None):
+        # Ownership of the snapshot transfers to the worker here. Include the
+        # pose readback (or native rendering) in capture-to-display measurements.
+        now = time.perf_counter()
+        start = now if captured_at is None else captured_at
+        captured_ns = time.time_ns() - round((now - start) * 1e9)
         with self._cv:
-            start = time.perf_counter() if captured_at is None else captured_at
-            self._request = (self._generation, start, snapshot)
             self.submitted += 1
-            self._cv.notify()
+            if sequence is None:
+                sequence = self.submitted
+            self._request = (self._generation, start, captured_ns, sequence, snapshot)
+            self._cv.notify_all()
+
+    def _check(self):
+        if self._error is not None:
+            raise RuntimeError(f"VR camera worker failed: {self._error}") from self._error
+
+    def _record(self, start, ready):
+        now = time.perf_counter()
+        self.last_ready_ms = (ready - start) * 1000
+        self.last_wait_ms = (now - ready) * 1000
+        self.last_age_ms = (now - start) * 1000
+        self.max_age_ms = max(self.max_age_ms, self.last_age_ms)
+        self.published += 1
 
     def take(self):
         with self._cv:
-            if self._error is not None:
-                raise RuntimeError(f"VR camera worker failed: {self._error}") from self._error
+            self._check()
             if self._result is None:
                 return {}
             start, ready, frames = self._result
             self._result = None
-            now = time.perf_counter()
-            self.last_ready_ms = (ready - start) * 1000
-            self.last_wait_ms = (now - ready) * 1000
-            self.last_age_ms = (now - start) * 1000
-            self.max_age_ms = max(self.max_age_ms, self.last_age_ms)
-            self.published += 1
+            self._record(start, ready)
             return frames
+
+    def drain(self, timeout=5):
+        """Finish the last requested set at the end of a measurement, never per tick."""
+        with self._cv:
+            if not self._cv.wait_for(
+                lambda: self._error or (self._request is None and not self._active), timeout=timeout
+            ):
+                raise TimeoutError("VR camera worker did not finish the last set")
+            self._check()
 
     def _work(self):
         try:
@@ -80,22 +107,34 @@ class LatestFrames:
                     self._cv.wait_for(lambda: self._stopping or self._request is not None)
                     if self._stopping:
                         return
-                    generation, start, snapshot = self._request
+                    generation, start, captured_ns, sequence, snapshot = self._request
                     self._request = None
+                    self._active = True
                 frames = self._render(snapshot)
-                with self._cv:
-                    if generation == self._generation:
-                        self._result = (start, time.perf_counter(), frames)
+                ready = time.perf_counter()
+                ready_ns = time.time_ns()
+                with self._delivery:
+                    if not self._stopping and generation == self._generation:
                         self.completed += 1
+                        if self._sink is None:
+                            with self._cv:
+                                self._result = (start, ready, frames)
+                        else:
+                            self._record(start, ready)
+                            self._sink(frames, sequence, captured_ns, ready_ns)
+                with self._cv:
+                    self._active = False
+                    self._cv.notify_all()
         except Exception as error:
             with self._cv:
                 self._error = error
+                self._cv.notify_all()
 
     def close(self):
-        with self._cv:
+        with self._delivery, self._cv:
             self._stopping = True
-            self._request = None
-            self._cv.notify()
+            self._request = self._result = None
+            self._cv.notify_all()
         self._thread.join(timeout=2)
 
 

@@ -289,3 +289,83 @@ def test_camera_rate_covers_the_full_ros_episode_even_when_the_client_joins_late
     assert ros_camera_rates({"top": 104}, 390, 15) == (26, {"top": 4})
     with pytest.raises(ValueError):
         ros_camera_rates({}, 1, 0)
+
+
+def test_camera_sink_is_immediate_nonblocking_and_latest_only():
+    busy, release, submitted = (threading.Event() for _ in range(3))
+    results = []
+
+    def sink(frames, sequence, captured_ns, ready_ns):
+        assert threading.current_thread() is worker._thread
+        results.append((frames["top"], sequence, captured_ns, ready_ns))
+        busy.set()
+        assert release.wait(timeout=2)
+
+    worker = LatestFrames(lambda value: {"top": value})
+    worker.set_sink(sink)
+    before = time.time_ns()
+    try:
+        worker.submit(1)
+        # No subsequent control tick or poll is needed for delivery.
+        assert busy.wait(timeout=2)
+
+        def produce():
+            for i in range(2, 101):
+                worker.submit(i)
+            submitted.set()
+
+        thread = threading.Thread(target=produce)
+        thread.start()
+        assert submitted.wait(timeout=1)
+        thread.join()
+        assert worker.take() == {}
+        release.set()
+        worker.drain()
+        assert worker.submitted == 100
+        assert worker.completed == worker.published == 2
+        assert [(frame, seq) for frame, seq, *_ in results] == [(1, 1), (100, 100)]
+        assert all(before <= capture <= ready <= time.time_ns() for _, _, capture, ready in results)
+        assert worker.take() == {}
+    finally:
+        release.set()
+        worker.close()
+
+
+def test_sink_invalidates_inflight_render_on_reset():
+    busy, release = threading.Event(), threading.Event()
+    received = []
+
+    def render(snapshot):
+        busy.set()
+        assert release.wait(timeout=2)
+        return {"top": snapshot}
+
+    worker = LatestFrames(render)
+    worker.set_sink(lambda frames, seq, *_: received.append((frames, seq)))
+    try:
+        worker.submit(1)
+        assert busy.wait(timeout=2)
+        worker.reset()
+        worker.submit(2, sequence=10)
+        release.set()
+        worker.drain()
+        assert received == [({"top": 2}, 10)]
+    finally:
+        release.set()
+        worker.close()
+
+
+def test_sink_error_reaches_control_and_drain():
+    def fail(*_):
+        raise ValueError("sink failed")
+
+    worker = LatestFrames(lambda snapshot: snapshot)
+    worker.set_sink(fail)
+    try:
+        worker.submit({})
+        with pytest.raises(RuntimeError, match="sink failed"):
+            worker.drain()
+        with pytest.raises(RuntimeError, match="sink failed"):
+            worker.take()
+    finally:
+        worker.close()

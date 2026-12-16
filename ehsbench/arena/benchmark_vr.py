@@ -18,7 +18,7 @@ import numpy as np
 
 from .. import rig
 from ..tasks import TASKS
-from ..vr_follower import DEFAULT_POLICY, make_backend_class
+from ..vr_follower import DEFAULT_POLICY, add_camera_args, check_camera_args, make_backend_class
 from .timing import tick_metrics
 
 
@@ -76,23 +76,31 @@ def measure(backend, args):
     snapshots = []
     last_frames = {}
     actions, elapsed, frame_age, send_times, positions = [], [], [], [], []
-    ready_ms, wait_ms = [], []
+    ready_ms, wait_ms, sequences = [], [], []
+
+    def receive(frames, sequence, captured_ns, ready_ns):
+        nonlocal last_frames
+        if set(frames) != set(backend.cameras):
+            raise RuntimeError(f"Incomplete camera set {list(frames)}")
+        if sequences and sequence <= sequences[-1]:
+            raise RuntimeError(f"Repeated or stale camera set {sequence}")
+        sequences.append(sequence)
+        last_frames = frames
+        if args.check_frames:
+            snapshots.append(frames)
+        frame_age.append(worker.last_age_ms)
+        ready_ms.append(worker.last_ready_ms)
+        wait_ms.append(worker.last_wait_ms)
+        send_times.append(time.perf_counter() - started)
+
+    if worker:
+        backend.set_frame_sink(receive)
     max_lag = 0.0
     for tick in range(max_steps):
         begin = time.perf_counter()
         backend.demo_step()
         state = backend.scene_state()
-        frames = backend.frames()
-        if frames:
-            if set(frames) != set(backend.cameras):
-                raise RuntimeError(f"Incomplete camera set {list(frames)}")
-            last_frames = frames
-            if args.check_frames:
-                snapshots.append(frames)
-            frame_age.append(worker.last_age_ms)
-            ready_ms.append(worker.last_ready_ms)
-            wait_ms.append(worker.last_wait_ms)
-            send_times.append(time.perf_counter() - started)
+        backend.frames()
         actions.append(backend._action.copy())
         positions.append(state["bodies"]["vessel"][:3])
         now = time.perf_counter()
@@ -105,6 +113,8 @@ def measure(backend, args):
         if backend.demo_done():
             break
     wall = time.perf_counter() - started
+    if worker:
+        worker.drain()
     count = sim.get_physics_step_count() - first
     if count != 8 * len(actions):
         raise RuntimeError(f"Expected {8 * len(actions)} physics steps, observed {count}")
@@ -131,7 +141,7 @@ def measure(backend, args):
         np.savez(args.save_commands, task=backend.task, seed=args.seed, actions=actions)
     if args.save_timing:
         np.savez(args.save_timing, tick_s=ticks, vessel=positions, frame_s=send_times, age_ms=frame_age,
-                 ready_ms=ready_ms, wait_ms=wait_ms)
+                 ready_ms=ready_ms, wait_ms=wait_ms, sequence=sequences)
     if worker:
         if not last_frames:
             raise RuntimeError("The policy finished without any camera frames")
@@ -141,16 +151,19 @@ def measure(backend, args):
             report["frame_changes"] = changes
             if len(snapshots) > 1 and not any(changes.values()):
                 raise RuntimeError("All camera feeds stayed constant throughout the policy")
-        gaps = np.diff([0., *send_times, wall]) * 1000
+        # Include any final render time in the camera denominator, and
+        # account for a slow final render independently of the physics loop.
+        camera_wall = max(wall, send_times[-1])
+        gaps = np.diff([0., *send_times, camera_wall]) * 1000
         report.update(first_frame_ms=send_times[0] * 1000, max_gap_ms=float(gaps.max()),
                       p95_gap_ms=float(np.percentile(gaps, 95)),
                       p95_ready_ms=float(np.percentile(ready_ms, 95)), p95_wait_ms=float(np.percentile(wait_ms, 95)))
-        # The first snapshot cannot be requested until the first step.
-        # The last one may still be rendering when the episode terminates.
-        due = int(wall / backend.camera_period)
+        due = len(actions) if backend.camera_period <= backend.control_dt else int(wall / backend.camera_period)
         report.update(viewer=getattr(worker, "device", "Isaac Sim"), sets=len(frame_age),
-                      requested_hz=1 / backend.camera_period, missed_sets=max(0, due - len(frame_age) - 1),
-                      submitted=worker.submitted, camera_hz=len(frame_age) / wall,
+                      requested_hz=1 / backend.camera_period, jpeg_quality=backend.jpeg_quality,
+                      missed_sets=max(0, max(worker.submitted, due) - len(frame_age)),
+                      submitted=worker.submitted, camera_hz=len(frame_age) / camera_wall,
+                      camera_tail_ms=(camera_wall - wall) * 1000,
                       p95_age_ms=float(np.percentile(frame_age, 95)), max_age_ms=max(frame_age))
     return report
 
@@ -160,10 +173,7 @@ def main():
     parser.add_argument("--task", choices=TASKS, default="lift_tube")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--policy", default=DEFAULT_POLICY)
-    parser.add_argument("--cameras", nargs="*", choices=rig.CAMERAS, default=rig.CAMERAS)
-    parser.add_argument("--renderer", choices=("isaac", "stage", "isaac-worker"), default="stage")
-    parser.add_argument("--render-device", help="EGL index, UUID or PCI address for stage. Kit GPU index for isaac-worker.")
-    parser.add_argument("--camera-hz", type=float, default=8.0)
+    add_camera_args(parser)
     parser.add_argument("--pace", action="store_true")
     parser.add_argument("--require-realtime", action="store_true",
                         help="Require the control and camera rates. Allow one tick of lag in paced mode.")
@@ -176,12 +186,11 @@ def main():
     args = parser.parse_args()
     if args.reference_commands and args.save_commands and args.reference_commands.resolve() == args.save_commands.resolve():
         parser.error("Use a separate file for the new commands")
-    if not np.isfinite(args.camera_hz) or args.camera_hz < 0:
-        parser.error("Camera rate must be finite and nonnegative")
+    check_camera_args(parser, args)
     if args.check_frames and (not args.cameras or not args.camera_hz):
         parser.error("Frame checks require cameras")
     backend = make_backend_class()(args.task, "both", policy=args.policy, cameras=args.cameras,
-                                   camera_hz=args.camera_hz, renderer=args.renderer,
+                                   camera_hz=args.camera_hz, jpeg_quality=args.jpeg_quality, renderer=args.renderer,
                                    render_device=args.render_device)
     status = 1
     try:
