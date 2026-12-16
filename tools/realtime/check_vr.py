@@ -335,12 +335,20 @@ def main(check_mode, camera_hz=30.):
                   joint_motion=motion.tolist(), vessel_rise_m=max(heights) - heights[0],
                   controller_hz=input_hz, browser=browser_report,
                   triangles=mesh["triangles"], result=client.status["message"])
+    report.update(renderer=source["renderer"], viewer=source["viewer"], jpeg_quality=source["jpeg_quality"])
+    if "physics_steps" in source:
+        physics_hz = step_hz * source["physics_steps"] / source["steps"]
+        report.update(physics_steps=source["physics_steps"], physics_dt=source["physics_dt"],
+                      physics_hz=physics_hz, active_realtime_factor=physics_hz * source["physics_dt"])
     print("EHSBench VR check", json.dumps(report, sort_keys=True), flush=True)
     if label := os.environ.get("VR_SAVE_FRAMES"):
         from vr_record import save_frames
 
         output = save_frames(".cache/vr-check", label, client.panels, cameras, report, read_stamp)
         print(f"Saved original WebSocket camera frames to {output}", flush=True)
+    if "physics_steps" in source:
+        check(source["physics_steps"] == 8 * source["steps"] and math.isclose(source["physics_dt"], 1/240, rel_tol=1e-6),
+              "Expected exactly eight 1/240 s physics substeps per new pose")
     check(min(joint_hz, step_hz) > 29.0, "Follower did not sustain the paced 30 Hz control rate")
     check(report["state_hz"] > 45, "Fewer than 45 state packets per second")
     check(report["controller_hz"] >= 0.95 * client.rate, "Simulated controller input fell behind")

@@ -253,6 +253,10 @@ def make_backend_class():
                     self._worker = LatestFrames(lambda images: encode(images, self.jpeg_quality))
                 if self._frame_sink is not None:
                     self._worker.set_sink(self._frame_sink)
+            # Read the simulator's counter only at the episode boundaries.
+            # Camera warmup and reset happen before the measured interval.
+            sim = getattr(getattr(self.env.env, "unwrapped", None), "sim", None)
+            self._initial_physics = int(sim.get_physics_step_count()) if self.cameras and sim is not None else None
             self._action = self.env.home.copy()
             self._won = self._ended = False
             self._next_frame = 0.0
@@ -316,8 +320,15 @@ def make_backend_class():
             # The operator's success timer can keep ticking after the final
             # physics step. Count the last pose for one full control period.
             if self._capture_step and self.cameras:
-                return dict(steps=self._capture_step, first_ms=self._first_pose_ms,
-                            end_ms=self._last_pose_ms + self.control_dt * 1000)
+                window = dict(steps=self._capture_step, first_ms=self._first_pose_ms,
+                              end_ms=self._last_pose_ms + self.control_dt * 1000,
+                              renderer=self.renderer, jpeg_quality=self.jpeg_quality,
+                              viewer=getattr(self._worker, "device", "Isaac Sim"))
+                if self._initial_physics is not None:
+                    sim = self.env.env.unwrapped.sim
+                    window.update(physics_steps=int(sim.get_physics_step_count()) - self._initial_physics,
+                                  physics_dt=float(sim.get_physics_dt()))
+                return window
             return None
 
         def frames(self) -> dict[str, bytes]:

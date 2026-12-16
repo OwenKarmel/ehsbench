@@ -225,6 +225,8 @@ def test_camera_requests_track_real_steps_and_reset_without_repeating_final_pose
     monkeypatch.setattr(isaac_scene, "StageExport", FakeStage)
     monkeypatch.setattr(vr_cameras, "StageCameras", lambda *_: worker)
     backend.cameras = ("top",)
+    backend.env.env.unwrapped = SimpleNamespace(sim=SimpleNamespace(
+        get_physics_step_count=lambda: 100 + 8 * backend.env.steps, get_physics_dt=lambda: 1 / 240))
     backend.reset(0)
     backend.frames()
     backend.frames()
@@ -240,6 +242,8 @@ def test_camera_requests_track_real_steps_and_reset_without_repeating_final_pose
     assert sequence == [1, 2, 3, 4, 5]
     window = backend.camera_window()
     assert window["steps"] == 3 and window["end_ms"] - window["first_ms"] == pytest.approx(100)
+    assert window["physics_steps"] == 24 and window["physics_dt"] == 1 / 240
+    assert window["viewer"] == "fake" and window["renderer"] == "stage"
     now += 2
     backend.frames()  # a frozen result should never enter the rate metrics
     assert sequence[-1] == 5 and backend.camera_window() == window

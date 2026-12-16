@@ -106,6 +106,7 @@ Read the JSON line beginning with `EHSBench VR check`. Keep these measurements s
 | Metric | Meaning |
 | --- | --- |
 | `pose_hz`, `follower_hz`, `controller_hz`, `state_hz` | Completed physics poses, ROS joint updates, controller input and received state |
+| `physics_steps`, `physics_dt`, `physics_hz`, `active_realtime_factor` | Isaac's step counter and time step, measured steps per active second, and corresponding speed |
 | `ros_camera_hz`, `panel_hz` | Four camera rates and three WebSocket rates over each observer's entire interval |
 | `ros_active_hz`, `panel_active_hz` | Rates over the intersection with the simulator's active pose interval. The simulator can hold a final pose while confirming success |
 | `video.*.distinct_hz` | Distinct full decoded RGB images per active second, independently of changing JPEG tags. A stationary view can yield identical pixels |
