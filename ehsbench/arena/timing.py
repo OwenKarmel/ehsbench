@@ -22,3 +22,33 @@ def tick_metrics(intervals, period: float) -> dict:
     return dict(mean_ms=float(costs.mean() * 1000), p95_ms=float(np.percentile(costs, 95) * 1000),
                 max_ms=float(costs.max() * 1000), over_budget=int(np.count_nonzero(costs > period)),
                 max_backlog_ms=float(backlog[worst] * 1000), backlog_tick=worst + 1 if backlog[worst] else None)
+
+
+def jpeg_delays(published, delivered):
+    """Time unchanged JPEGs from ROS publication to local WebSocket receipt.
+
+    Both timestamps are in nanoseconds on the same host's wall clock. A still
+    camera can legitimately encode the same bytes repeatedly. Exclude those
+    ambiguous matches on either side without trying to guess the frame index.
+    """
+    def unique(records):
+        times = {}
+        for stamp, jpeg in records:
+            times[jpeg] = stamp if jpeg not in times else None
+        return times
+
+    sent = unique(published)
+    received = unique(delivered)
+    samples = []
+    for jpeg, end in received.items():
+        start = sent.get(jpeg)
+        if start is None or end is None:
+            continue
+        if end < start:
+            raise ValueError("Camera and WebSocket timestamps do not share a clock")
+        samples.append((end - start) / 1e6)
+    result = dict(matched=len(samples), excluded=len(delivered) - len(samples))
+    if samples:
+        result.update(median_ms=float(np.median(samples)), p95_ms=float(np.percentile(samples, 95)),
+                      max_ms=max(samples))
+    return result

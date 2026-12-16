@@ -265,3 +265,15 @@ def test_lower_rate_camera_keeps_its_phase_without_bursting():
     due = camera_deadline(100, due, .125, 1/30)
     assert due == 100.125
     assert camera_deadline(100.03, due, .125, 1/30) is None
+
+
+def test_jpeg_delays_require_unambiguous_payloads_and_a_shared_clock():
+    from ehsbench.arena.timing import jpeg_delays
+
+    sent = [(1_000_000, b"moving"), (500, b"static"), (600, b"static"), (700, b"duplicate")]
+    received = [(740, b"static"), (800, b"duplicate"), (810, b"duplicate"), (850, b"lost"),
+                (2_500_000, b"moving")]
+    assert jpeg_delays(sent, received) == dict(matched=1, excluded=4, median_ms=1.5, p95_ms=1.5, max_ms=1.5)
+    assert jpeg_delays(sent, received[:-1]) == dict(matched=0, excluded=4)
+    with pytest.raises(ValueError, match="clock"):
+        jpeg_delays(sent, [(10, b"moving")])

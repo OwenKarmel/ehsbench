@@ -1,0 +1,62 @@
+"""Drive a simulated seed-zero tube lift through the same inputs as a headset.
+
+Use the reference joint path to plan the motion of a virtual right hand.
+Only send hand position, orientation, grip and thumbstick input. The running
+leader solves IK again and the follower runs its ordinary teleoperation loop.
+"""
+
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from vr_leader_bench.fake_headset import controller
+from vr_leader_bench.robots import get_robot
+from vr_leader_bench.ros.leader import LeaderConfig, VirtualLeader, rig_layouts
+from vr_leader_bench.vr.controllers import ControllerConfig
+
+from ehsbench import rig
+from ehsbench.arena.env import home_action
+from ehsbench.vr_follower import rig_message
+
+
+class LiftGesture:
+    def __init__(self):
+        home = home_action()
+        layout = rig_layouts(rig_message(("left", "right"), home), get_robot("b601rs"))
+        leader = VirtualLeader(LeaderConfig(robot="b601rs"), layout)
+        with np.load(Path(__file__).with_name("lift_tube.npz"), allow_pickle=False) as data:
+            positions = np.vstack((home, data["actions"]))
+        # This model is local to the test client. Sample the tracker site in
+        # the leader's frame and express the hand motion relative to pickup.
+        arm = leader.arms[1]
+        translations, turns = [], []
+        for q in positions:
+            leader.snap_to(q)
+            translations.append(leader.data.site_xpos[arm.site].copy())
+            turns.append(leader.data.site_xmat[arm.site].reshape(3, 3).copy())
+        self.translation = np.array(translations) - translations[0] + [.2, -.28, .38]
+        self.turn = Rotation.from_matrix(np.array(turns) @ turns[0].T).as_rotvec()
+
+        # The fingers pause partway open to slide around the vial. Close to
+        # that width over four seconds, then hold until the final approach.
+        gap = positions[:, -1]
+        pause = np.flatnonzero((np.diff(gap) == 0) & (gap[:-1] > 0) & (gap[:-1] < gap[0]))
+        self.grasp = int(pause[-1]) + 1
+        config = ControllerConfig()
+        travel = (1 - gap[self.grasp] / gap[0]) / (4 * config.claw_rate)
+        self.partial = config.claw_deadzone + travel * (1 - config.claw_deadzone)
+
+    def __call__(self, seconds):
+        # Wait for the squeeze anchor, then move slowly enough to accommodate
+        # the different input, leader and follower sampling rates.
+        tick = np.clip((seconds - 1.2) * rig.CONTROL_HZ / 1.45, 0., len(self.translation) - 1)
+        i = min(int(tick), len(self.translation) - 2)
+
+        def sample(values):
+            return values[i] + (tick - i) * (values[i + 1] - values[i])
+
+        stick = self.partial if 1.25 <= seconds < 5.25 else float(tick >= self.grasp)
+        return {"right": controller(sample(self.translation), Rotation.from_rotvec(sample(self.turn)).as_matrix(),
+                                    squeeze=.6 < seconds < 20, stick_y=stick,
+                                    stick=20.1 <= seconds < 22)}  # End a failed attempt.

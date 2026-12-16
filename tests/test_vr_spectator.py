@@ -179,3 +179,36 @@ def test_the_follower_sends_isaacs_own_scene_and_poses_its_bodies(backend, monke
     backend.select_task("open_tube")                         # a new stage: sent again before it is posed
     assert backend.scene_state() is None
     assert stage.task_of(backend.scene()) == "open_tube"
+
+
+def test_controller_lift_through_leader_ik():
+    from vr_leader_bench.robots import get_robot
+    from vr_leader_bench.ros.leader import LeaderConfig, VirtualLeader, rig_layouts
+    from vr_leader_bench.vr.controllers import parse_controller
+
+    from ehsbench.vr_follower import rig_message
+    from tools.realtime.vr_lift import LiftGesture
+
+    drive = LiftGesture()
+    home = arena_env.home_action()
+    layouts = rig_layouts(rig_message(("left", "right"), home), get_robot("b601rs"))
+    leader = VirtualLeader(LeaderConfig(robot="b601rs"), layouts)
+    assert leader.snap_to(home)
+    records = []
+    # The 50 Hz controller only gets the latest 72 Hz input at each tick.
+    for i in range(801):
+        now = i / 50
+        sequence = i * 72 // 50
+        message = drive(sequence / 72)["right"]
+        leader.update({"right": parse_controller(message, now, sequence)}, now, .02)
+        command = leader.joint_command()
+        assert np.allclose(command[:7], home[:7], atol=1e-7)
+        arm = leader.arms[1]
+        records.append([command[-1], *leader.data.site_xpos[arm.site]])
+    path = np.array(records)
+    assert path[0, 0] == pytest.approx(home[-1])
+    assert path[400, 0] == pytest.approx(.0215, abs=.0004)
+    assert path[600, 0] == pytest.approx(0.)
+    assert np.linalg.norm(path[-1, 1:3] - path[600, 1:3]) < .001
+    assert path[-1, 3] - path[600, 3] > .15
+    assert drive(21.)["right"]["b"]["stick"]

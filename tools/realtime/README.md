@@ -39,6 +39,7 @@ In another terminal, with the Quest connected over USB and debugging authorized,
 
 ```bash
 tools/realtime/vr-docker.sh --check teleop
+tools/realtime/vr-docker.sh --check lift
 tools/realtime/vr-docker.sh --check demo
 tools/realtime/vr-docker.sh --check switch
 tools/realtime/vr-docker.sh --check demo --renderer isaac-worker --render-device 0
@@ -46,7 +47,13 @@ tools/realtime/vr-docker.sh --benchmark --task open_tube --require-realtime \
     --save-commands .cache/open_tube.npz --save-timing .cache/open_tube-times.npz
 ```
 
-The checks use an isolated Docker network. A synthetic WebSocket client drives the grips or watches a demo while a ROS subscriber measures the simulated joints. The switch check selects a new task through the headset menu and changes from teleoperation to a bottle-lifting demo without restarting Kit. These checks exercise the message transport and decode each received JPEG. They cannot measure motion-to-photon latency on a physical Quest. The benchmark runs the actual policy, simulation, stage poses and camera worker without the network. It reports setup and initial planning separately, measures every subsequent decision, verifies the clock and decodes the last full set of images.
+The checks use an isolated Docker network. They compare the page served over local HTTP and self-signed HTTPS. A synthetic WebSocket client drives the grips or watches a demo while a ROS subscriber measures the simulated joints. The switch check selects a new task through the headset menu and changes from teleoperation to a bottle-lifting demo without restarting Kit. These checks exercise the message transport and decode each received JPEG. They cannot measure motion-to-photon latency on a physical Quest. The benchmark runs the actual policy, simulation, stage poses and camera worker without the network. It reports setup and initial planning separately, measures every subsequent decision, verifies the clock and decodes the last full set of images.
+
+The `lift` check operates the right hand in teleoperation mode. A separate model converts a successful reference joint path to hand poses, then the test client sends controller poses, squeeze and thumbstick input over WebSocket. The running leader solves IK and sends joint targets to the follower over ROS. The check requires both a measured 15 cm rise and task completion. It uses seed zero and the known layout. It does not perceive the tube from the images.
+
+For an end-to-end test at the full control rate run `tools/realtime/vr-docker.sh --check teleop --camera-hz 30`. The check measures the four ROS streams and three visible WebSocket panels separately. Each stream must exceed the requested rate minus 0.6 Hz. A benchmark of the camera worker alone can pass while this check fails.
+
+`publish_to_client` measures the interval from the follower stamping a ROS JPEG to the local WebSocket client receiving those same bytes. It uses the shared host clock. The check excludes ambiguous repeated JPEGs and unmatched packets from latency calculations, reports those counts, and includes every received packet in its rate and gap calculations. This excludes rendering, the wait for follower pickup, and the time to display the image.
 
 Use `--check-frames` in a benchmark to retain every delivered JPEG in RAM and decode each one after the timed loop. The check reports changes per view and rejects a blank frame, incomplete sets or a wholly frozen stream. Run again with `--reference-commands .cache/open_tube.npz` to check the decisions made by the live policy against the previous file. That option only reads the file after the policy finishes.
 
@@ -132,6 +139,14 @@ python -m ehsbench.arena.oracle_report .cache/check-banana --reference .cache/st
 ```
 
 For an external cache use the corresponding host paths. The frame audit checks file completeness including the initial observation, blank images, repeated frames and the mean absolute RGB error in 8-bit levels. Compare the aligned error with the errors one frame ahead and behind. RTX frames can vary even with identical scene state.
+
+When exact RGB matters, keep the desktop viewport active. On the local GPU this reproduced both original camera streams byte for byte in `banana_in_bowl` at seed 0. Other runs need their own checks. Hiding the viewport improved throughput but changed some RGB values, especially in the wrist view. The comparison below tests individual RGB values after timing. It reports the first different pixel, the number of changed frames and the largest channel difference per camera.
+
+```bash
+EHSBENCH_DISABLE_VIEWPORT=0 tools/realtime/oracle-docker.sh banana_in_bowl --placement-seed 0 \
+    --out .cache/rgb-banana --reference-commands .cache/stock-banana/trace.npz
+python -m ehsbench.arena.oracle_frames .cache/rgb-banana --reference .cache/stock-banana --require-identical
+```
 
 The offline trace report requires both saved traces and matching task, seed, layout seed and simulation settings. It checks the settling motion separately, then reports the number of changed components in each group, first differing sample, and the largest difference per field with both values and zero-based indices. For floating point fields it shows the spacing at the reference value. Any difference in the traces or score still causes a nonzero exit. The timing section separates the final call, which can include a new placement batch at automatic reset. The factor before that call measures simulator steps only. Use `rollout_factor` for the actual policy run.
 

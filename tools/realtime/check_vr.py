@@ -11,15 +11,16 @@ import json
 import math
 import os
 import sys
-from time import monotonic
+from time import monotonic, time_ns
 
 import numpy as np
 from PIL import Image
 import rclpy
-from sensor_msgs.msg import JointState
+from sensor_msgs.msg import CompressedImage, JointState
 from std_msgs.msg import String
 from websockets.exceptions import ConnectionClosed
 
+from ehsbench.arena.timing import jpeg_delays
 from vr_leader_bench.fake_headset import FakeHeadset, controller, fetch
 from vr_leader_bench.ros import common
 from vr_leader_bench.vr.scene import MESSAGE_STATE, MESSAGE_VIDEO, unpack_state
@@ -31,9 +32,10 @@ def check(condition, message):
 
 
 class Client(FakeHeadset):
-    def __init__(self, url, mode, switch=False):
+    def __init__(self, url, mode, switch=False, gesture=None):
         super().__init__(url, self.input)
         self.mode = mode
+        self.gesture = gesture
         self.menu = [{"task": "lift_bottle"}, {"mode": "demo"}] if switch else []
         self.task = "lift_bottle" if switch else "lift_tube"
         self.start_at = self.first = self.end = None
@@ -47,6 +49,8 @@ class Client(FakeHeadset):
         if self.first is not None and self.end is None:
             self.input_times.append(now)
         t = now - self.start_at if self.start_at is not None else -1.
+        if self.gesture is not None:
+            return self.gesture(t)
         phase = max(0., t - 1)
         wave = math.sin(1.2 * phase) * min(1., phase)
         return {
@@ -88,7 +92,7 @@ class Client(FakeHeadset):
                         self.state_times.append(received)
                     elif message[0] == MESSAGE_VIDEO:
                         panel = message[1]
-                        self.panels.setdefault(panel, []).append((received, message[4:]))
+                        self.panels.setdefault(panel, []).append((received, time_ns(), message[4:]))
         except (ConnectionClosed, OSError):
             pass
 
@@ -99,9 +103,15 @@ def gaps(times):
     return dict(samples=len(times), p95_ms=float(np.percentile(intervals, 95)), max_ms=float(intervals.max()))
 
 
-def main(check_mode):
+def main(check_mode, camera_hz=8.):
+    check(1 <= camera_hz <= 30, "Camera checks support rates from 1 to 30 Hz")
     switch = check_mode == "switch"
-    mode = "demo" if switch else check_mode
+    gesture = None
+    if check_mode == "lift":
+        from vr_lift import LiftGesture
+
+        gesture = LiftGesture()
+    mode = "demo" if switch else "teleop" if gesture else check_mode
     initial_mode = "teleop" if switch else mode
     url = "http://127.0.0.1:" + os.environ["VR_LOCAL_PORT"]
     rclpy.init()
@@ -122,7 +132,18 @@ def main(check_mode):
     node.create_subscription(String, common.STATUS_TOPIC, lambda m: status.update(json.loads(m.data)), 10)
     node.create_subscription(JointState, common.FOLLOWER_TOPIC, observe, common.sensor_qos())
     node.create_subscription(String, common.SCENE_STATE_TOPIC, scene, common.sensor_qos())
-    client = Client(url, mode, switch)
+    client = Client(url, mode, switch, gesture)
+    # Receive copies in the isolated test process. Measuring the ordinary
+    # JPEG payload avoids adding identifiers or changing the wire format.
+    cameras = {name: [] for name in ("top", "left_wrist", "right_wrist", "side")}
+
+    def camera_message(msg):
+        if status.get("task") == client.task and status.get("mode") == mode and status.get("state") == "running":
+            stamp = msg.header.stamp
+            cameras[msg.header.frame_id].append((stamp.sec * 10**9 + stamp.nanosec, bytes(msg.data)))
+
+    for name in cameras:
+        node.create_subscription(CompressedImage, common.camera_topic(name), camera_message, common.sensor_qos())
     started = False
     try:
         # Do not send any commands until the local simulation itself has
@@ -131,7 +152,9 @@ def main(check_mode):
             rclpy.spin_once(node, timeout_sec=0.1)
             if not started and status.get("task") == "lift_tube":
                 check(status["mode"] == initial_mode, "Unexpected follower mode")
-                fetch(url, "/")
+                page = fetch(url, "/")
+                secure = "https://127.0.0.1:" + os.environ["VR_PORT"]
+                check(fetch(secure, "/") == page and page, "The HTTPS listener did not serve the VR client")
                 client.start()
                 check(client.connected.wait(10), "Could not connect to the VR leader")
                 started = True
@@ -154,9 +177,13 @@ def main(check_mode):
     panels = {}
     timing = dict(follower=gaps(q[:, 0]), states=gaps(client.state_times), inputs=gaps(client.input_times))
     # Decode after the timed interval so validation cannot delay the network reader.
+    published = [item for packets in cameras.values() for item in packets]
+    camera_rates = {name: len(packets) / span for name, packets in cameras.items()}
+    transport = {}
     changes = {}
     for index, packets in client.panels.items():
-        timestamps, images = zip(*packets)
+        timestamps, wall_ns, images = zip(*packets)
+        transport[index] = jpeg_delays(published, list(zip(wall_ns, images)))
         timing[f"panel_{index}"] = gaps(timestamps)
         for jpeg in images:
             with Image.open(io.BytesIO(jpeg)) as image:
@@ -166,7 +193,8 @@ def main(check_mode):
         changes[index] = sum(a != b for a, b in zip(images, images[1:]))
         check(changes[index] > 0, f"Static video for panel {index}")
         panels[index] = len(packets) / span
-    report = dict(mode=mode, task=client.task, switched=switch,
+    report = dict(check=check_mode, https=True, mode=mode, task=client.task, switched=switch,
+                  requested_hz=camera_hz, ros_camera_hz=camera_rates, publish_to_client=transport,
                   follower_hz=joint_hz, state_hz=len(client.state_times) / span, panel_hz=panels,
                   packet_gaps=timing, panel_changes=changes, controller_target_hz=client.rate,
                   joint_motion=motion.tolist(), vessel_rise_m=max(heights) - heights[0],
@@ -174,14 +202,19 @@ def main(check_mode):
     print("EHSBench VR check", json.dumps(report, sort_keys=True), flush=True)
     check(joint_hz > 29.0, "Follower did not sustain the paced 30 Hz control rate")
     check(report["state_hz"] > 45, "Fewer than 45 state packets per second")
-    check(len(panels) == 3 and min(panels.values()) > 7.4, "Expected three active 8 Hz panels")
+    check(min(camera_rates.values()) > camera_hz - .6, f"Expected four ROS streams at {camera_hz:g} Hz")
+    check(len(panels) == 3 and min(panels.values()) > camera_hz - .6, f"Expected three panels at {camera_hz:g} Hz")
     if mode == "demo":
         check(report["vessel_rise_m"] >= 0.15 and "DEMO: TASK COMPLETE" in report["result"],
               "The simulated robot did not complete the lift")
+    elif gesture:
+        check(report["vessel_rise_m"] >= 0.15 and "TASK COMPLETE" in report["result"]
+              and motion[1, :6].max() > 0.1 and motion[1, 6] > 0.01,
+              "Right controller did not grasp and lift the tube in teleoperation mode")
     else:
         check(np.all(motion[:, :6].max(axis=1) > 0.01) and np.all(motion[:, 6] > 0.005),
               "Both arms and grippers must move")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], float(sys.argv[2]) if len(sys.argv) > 2 else 8.)
