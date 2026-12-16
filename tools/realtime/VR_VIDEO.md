@@ -1,0 +1,141 @@
+# 30 FPS camera teleoperation
+
+Use the accelerated Isaac Lab launchers with the matching spectator-enabled VR bridge. Keep ROS in a dedicated
+simulation domain. Both arms run at 30 commands per second with the original eight 1/240 s physics steps per
+command, 192 position iterations and one velocity iteration. The four calibrated 640×480 cameras observe those
+states. The camera worker never advances the simulator.
+
+## Check video without starting Isaac
+
+Run the following from the EHSBench root in the pinned Arena image setup. Point `VRLB` at the VR checkout
+that contains `vr_leader_bench/ros/video.py`. The benchmark runs on a private Docker loopback with no GPU access.
+Initial setup downloads supplemental packages. Browser preparation downloads Playwright and Chromium into the cache
+and needs the host's Ubuntu
+x86-64 `libnss3` and `libnspr4` packages.
+
+```bash
+export VRLB="$HOME/vr-leader-vr30"
+export MRROBO="$HOME/MrRobo-realtime"
+tools/realtime/vr-docker.sh --video-bench --seconds 12 --input-hz 90 --jpeg-quality 80 --check
+tools/realtime/vr-docker.sh --prepare-browser
+VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --video-bench \
+    --xr --input-hz 90 --eye-size 384 --seconds 12 --jpeg-quality 80 --check
+```
+
+The synthetic benchmark sends four changing video feeds at 8, 15, 20, 24, 30 and 60 Hz through real ROS, the
+leader, TLS WebSockets and a simulated headset. The default forwarding ceiling is 30 FPS per screen. Try
+`--rates 60 --limit 60` to test the transport above the robot's control rate. With `--xr`, Chromium also runs
+the actual WebXR application with a virtual stereo session and two tracked controllers. For example, add
+`--rates 30 --rtt-ms 10 --down-mbps 100` to put the browser connection behind a simulated link.
+The second WebSocket observer remains on direct loopback. The link applies fixed delay and TCP serialization.
+It cannot reproduce every aspect of Wi-Fi.
+
+## Operate the robot
+
+Follow [the build and preflight instructions](README.md#start-here) first. Reserve the GPU before these commands.
+On the shared Ithaca PC use `gpucal list` and book a free slot with `gpucal add`. Use
+`OMNI_KIT_ACCEPT_EULA=YES` only if you accept NVIDIA's terms.
+
+```bash
+tools/realtime/vr-docker.sh --task lift_tube --mode teleop --renderer stage \
+    --camera-hz 30 --stream-fps 30 --jpeg-quality 80
+```
+
+With an authorized Quest on USB run `adb reverse tcp:8442 tcp:8442` in a second terminal. Open
+`http://localhost:8442/?view=cameras&video=1` and enter VR or passthrough. The center view switches between
+top and side with a tap of **B** or **Y**. The two wrist screens stay in place. Hold a grip to drive the matching
+arm. While gripping, move the thumbstick forward or back to operate the gripper. Use the menu to reposition or
+hide the screens. Stop with Ctrl+C and remove the USB mapping you created with `adb reverse --remove tcp:8442`.
+
+To watch a scripted manipulation, select **Watch demo** or start with `--mode demo`. The URL above keeps the
+original 3D spectator during a demo. To see just the camera feeds during both demo and teleoperation, use
+`http://localhost:8442/?view=cameras&demo=cameras&video=1`. The root URL retains the 3D bench. Remove `video=1`
+for normal use without the overlay or timing fences.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--camera-hz` or `CAMERA_HZ` | 30 | Source sets per second. Zero disables capture. At most one exposure per completed control step |
+| `--stream-fps` or `STREAM_FPS` | 30 | Leader limit per visible screen. The independent 50 Hz leader loop still sends commands and state |
+| `--jpeg-quality` or `JPEG_QUALITY` | 80 | JPEG quality from 1 to 100. Try 70 if the measured link is bandwidth limited |
+| `--renderer stage` | stage | Independent EGL renderer with USD geometry, calibrated poses, textures, lighting and shadows |
+| `--render-device` | EGL default | EGL device number, UUID or full PCI address. An independent Kit worker needs a numeric Kit device |
+| `&sync=0` in the URL | camera view aligns | Draw available views independently. The normal camera layout may defer a partial synchronized set by one refresh |
+
+The stage renderer uses rasterized lighting. Use `--renderer isaac` for the live scene's native RTX cameras.
+The experimental `--renderer isaac-worker` uses another Kit process, a flattened stage and current body poses.
+It needs additional GPU memory. See [workstation setup](README.md#two-rtx-5000-ada-cards) for two devices,
+the Ada build and storage. Keep the physics card visible to CUDA and use an explicit render PCI address for EGL.
+The two-card launch example assumes the GPU list and the driver's device mapping have already been verified.
+
+```bash
+export EHSBENCH_HOST_CACHE="/data/$USER/ehsbench-cache"
+export CUDA_VISIBLE_DEVICES=0
+tools/realtime/vr-docker.sh --check lift --renderer stage --render-device 0000:82:00.0
+```
+
+## Verify the real simulation without a physical headset
+
+The following commands use an isolated simulation container with no published ports. The first two checks
+drive the controls through simulated WebSocket clients. The browser variant also needs `--prepare-browser` above.
+
+```bash
+tools/realtime/vr-docker.sh --check teleop
+tools/realtime/vr-docker.sh --check lift
+VR_INPUT_HZ=72 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check lift --browser --save-frames lift1
+VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check teleop --browser
+tools/realtime/vr-docker.sh --check switch --browser
+tools/realtime/vr-docker.sh --check demo --task pick_place_bottle --browser
+VR_DOWN_MBPS=100 VR_RTT_MS=10 tools/realtime/vr-docker.sh --check teleop --browser
+```
+
+For teleoperation and lift with `--browser`, the test drives virtual grip poses in Chromium. The WebXR client
+transforms and sends controller input through its ordinary code. A separate protocol observer receives images
+and state. The teleoperation test requires movement of both arms and grippers and a top → side → top cycle.
+The right-hand lift replays hand poses derived from a successful seed-zero reference. It uses the running leader's
+IK, ROS control path, ordinary follower and task score. It requires a measured 15 cm rise. The hand trajectory
+does not use image perception. During demo and switch checks the browser observes the live policy.
+
+`VR_INPUT_HZ` defaults to 72. `VR_EYE_SIZE` controls the virtual eye buffer dimensions, 384 pixels square by
+default for software WebGL. `VR_BROWSER_CPUS` accepts a comma-separated list of available CPU numbers. In an
+Isaac check it applies only to the browser helper. In a CPU-only video benchmark it binds the whole test container.
+Try `VR_SYNC_PANELS=0` to compare independent display, or `VR_RTT_MS` and `VR_DOWN_MBPS` to emulate a link.
+These options affect the test browser. They do not change the camera calibration or production server.
+
+Read the JSON line beginning with `EHSBench VR check`. Keep these measurements separate.
+
+| Metric | Meaning |
+| --- | --- |
+| `pose_hz`, `follower_hz`, `controller_hz`, `state_hz` | Completed physics poses, ROS joint updates, controller input and received state |
+| `ros_camera_hz`, `panel_hz` | Four camera rates and three WebSocket rates over each observer's entire interval |
+| `ros_active_hz`, `panel_active_hz` | Rates over the intersection with the simulator's active pose interval. The simulator can hold a final pose while confirming success |
+| `video.*.distinct_hz` | Distinct full decoded RGB images per active second, independently of changing JPEG tags. A stationary view can yield identical pixels |
+| `video.*.p95_age_ms`, `ready_to_client` | Snapshot to WebSocket receipt, and JPEG-ready to WebSocket receipt, respectively |
+| `synchronization` | Complete and incomplete three-panel sets matched by exposure time and sequence, with arrival skew |
+| `browser.panels` | New textures drawn once per exposure, capture through draw submission, and capture through first observed WebGL fence completion |
+| `browser.p95OldestVisibleMs`, `browser.alignedFraction` | Oldest visible image age and simultaneous-panel fraction sampled at every all-panel refresh |
+| `packet_gaps.grip_response` | One lift onset, from virtual thumbstick movement to a 0.1 mm change in the right gripper target and measured position, then the next corresponding wrist capture, draw and confirmation |
+
+The exposure clock starts before reading the poses or invoking native rendering. The source interval comes from
+completed simulation steps, independently of packet arrivals. A missing first or last packet cannot shorten it.
+The optional browser measurements estimate the clock offset using round trips to the server. The grip-to-draw
+interval uses the browser clock at both ends. Completion includes polling delay. Physical controller tracking,
+the headset compositor and scanout require separate hardware validation.
+
+Use `--save-frames NAME` only in a check. After timing it writes `vr-check/NAME.zip` under the host cache with
+the received JPEGs, a per-image `index.csv` and `metrics.json`. Use a new name for every run. This archive records
+the observer's WebSocket packets. Browser draws have their own counters. No live operator recording is enabled.
+
+## Check simulation headroom
+
+```bash
+tools/realtime/vr-docker.sh --benchmark --task lift_tube --check-frames --require-realtime \
+    --save-commands .cache/lift-policy.npz --save-timing .cache/lift-timing.npz
+tools/realtime/vr-docker.sh --benchmark --task lift_tube --pace --check-frames --require-realtime \
+    --reference-commands .cache/lift-policy.npz --profile-cameras 120
+```
+
+These run a live policy without ROS transport. Unpaced `realtime_factor` measures throughput. A paced run sleeps
+when ahead, so look at `work_factor`, `max_lag_ms`, `missed_sets` and gaps. The check verifies eight physics steps
+per action. A reference file is compared only after live decisions have been made. `--profile-cameras` runs after
+timing, re-rendering distinct saved poses with the simulator idle. Only the live section counts towards real-time
+performance. Repeat for `lift_bottle`, `pick_place_tube`, `pick_place_bottle`, `open_tube` and `open_bottle`.
