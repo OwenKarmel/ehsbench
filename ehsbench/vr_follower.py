@@ -71,6 +71,21 @@ def rig_message(arms: tuple[str, ...], home: np.ndarray) -> dict:
     return {"frame": "table", "arms": out}
 
 
+def camera_deadline(now: float, due: float, period: float, control_dt: float) -> float | None:
+    """Return the next deadline if this control tick should submit a snapshot."""
+    # The follower asks once per tick. At the full control rate even a
+    # slightly early tick needs a frame. The worker bounds the queue.
+    if period <= control_dt:
+        return now + period
+    if now < due:
+        return None
+    # Carry the fractional period for rates such as 8 Hz on a 30 Hz
+    # controller. After a long pause restart without a catch-up burst.
+    if not due or now - due >= period:
+        due = now
+    return due + period
+
+
 def make_backend_class():
     """The follower Backend (built here so that importing this module does not need vr_leader_bench)."""
     from vr_leader_bench.ros.follower import Backend
@@ -215,10 +230,11 @@ def make_backend_class():
             if self._worker is not None:
                 self._worker.reset()
             elif self.cameras:
-                from .vr_cameras import LatestFrames, StageCameras, encode
+                from .vr_cameras import LatestFrames, RtxCameras, StageCameras, encode
 
-                if self.renderer == "stage":
-                    self._worker = StageCameras(self._export(), self.cameras, self.jpeg_quality, self.render_device)
+                if self.renderer in {"stage", "isaac-worker"}:
+                    worker = StageCameras if self.renderer == "stage" else RtxCameras
+                    self._worker = worker(self._export(), self.cameras, self.jpeg_quality, self.render_device)
                     print(f"[ehsbench] VR cameras on {self._worker.device}", flush=True)
                 else:
                     # Compile RTX shaders during setup, just as the stage
@@ -282,13 +298,10 @@ def make_backend_class():
                 return {}
             frames = self._worker.take()
             now = time.perf_counter()
-            if now >= self._next_frame:
-                # Keep the requested frequency when it is not a divisor of
-                # the simulation rate. Never burst to catch up after a pause.
-                if not self._next_frame or now - self._next_frame >= self.camera_period:
-                    self._next_frame = now
-                self._next_frame += self.camera_period
-                if self.renderer == "stage":
+            deadline = camera_deadline(now, self._next_frame, self.camera_period, self.control_dt)
+            if deadline is not None:
+                self._next_frame = deadline
+                if self.renderer in {"stage", "isaac-worker"}:
                     self._worker.submit(self.scene_state()["bodies"], captured_at=now)
                 else:
                     self._worker.submit(self.env.images(self.cameras), captured_at=now)
@@ -313,9 +326,9 @@ def main(argv=None) -> int:
     parser.add_argument("--arm", choices=("both",) + tuple(rig.ARMS), default="both",
                         help="The arms the leader drives (both: one per hand); one arm: the other holds home.")
     parser.add_argument("--liquid", choices=("none", "clear", "colored"), help="Override the task's liquid.")
-    parser.add_argument("--renderer", choices=("isaac", "stage"), default="isaac",
-                        help="Use Isaac RTX or an asynchronous OpenGL viewer of Isaac's stage for VR cameras.")
-    parser.add_argument("--render-device", help="EGL index, GPU UUID or PCI address for stage rendering.")
+    parser.add_argument("--renderer", choices=("isaac", "stage", "isaac-worker"), default="isaac",
+                        help="Use Isaac RTX in-process, a separate RTX process, or the OpenGL stage renderer.")
+    parser.add_argument("--render-device", help="EGL index, UUID or PCI address for stage. Kit GPU index for isaac-worker.")
     parser.add_argument("--camera-hz", type=float, default=8.0, help="Camera frames per second sent to the headset.")
     parser.add_argument("--cameras", nargs="*", default=list(rig.CAMERAS), choices=rig.CAMERAS,
                         help="Cameras to render and publish (none: --cameras with no names).")

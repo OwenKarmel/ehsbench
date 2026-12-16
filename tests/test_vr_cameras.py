@@ -63,6 +63,7 @@ def test_latest_only_and_reset_while_busy():
         assert used == [1, 4]
         assert worker.take() == {}
         assert worker.completed == worker.published == 1
+        assert worker.last_ready_ms + worker.last_wait_ms == pytest.approx(worker.last_age_ms)
     finally:
         release.set()
         worker.close()
@@ -150,3 +151,117 @@ def test_native_snapshots_survive_sensor_reuse(realtime, batch_capable):
     assert list(before) == ["side", "top"]
     assert before["top"].shape == (2, 4, 3)
     assert (before["top"] == 4).all() and (before["side"] == 9).all()
+
+
+def test_camera_subprocess_owns_pipe_and_does_not_preload_solver(monkeypatch):
+    import sys
+
+    from ehsbench.vr_cameras import _CameraProcess, _environment
+
+    child = """
+import os, sys
+from multiprocessing.connection import Connection
+assert not os.environ.get("LD_PRELOAD")
+assert not os.environ.get("EHSBENCH_REALTIME")
+with Connection(int(sys.argv.pop())) as conn:
+    conn.send((True, conn.recv()))
+    conn.send((True, {"top": conn.recv()}))
+    conn.recv()
+    conn.send((False, "render failed"))
+"""
+    monkeypatch.setenv("LD_PRELOAD", "/example/solver.so")
+    monkeypatch.setenv("EHSBENCH_REALTIME", "1")
+    worker = _CameraProcess([sys.executable, "-c", child], _environment(), "test")
+    try:
+        assert worker.device == "test"
+        worker.submit(b"frame")
+        assert wait_frame(worker) == {"top": b"frame"}
+        worker.submit(None)
+        with pytest.raises(RuntimeError, match="render failed"):
+            wait_frame(worker)
+    finally:
+        worker.close()
+    assert worker._process.returncode == 0 and not worker._thread.is_alive()
+
+
+def test_rtx_stage_and_device_selection(monkeypatch):
+    from pathlib import Path
+
+    from ehsbench.vr_cameras import RtxCameras, _CameraProcess
+
+    def launch(self, command, env, inputs, timeout):
+        device, scene, paths, wrist, origin, cameras, quality, poses = inputs
+        assert device == 1 and env["CUDA_VISIBLE_DEVICES"] == "1"
+        assert command[-1] == "ehsbench.vr_rtx"
+        assert env["LD_PRELOAD"].endswith("/kit/libcarb.so")
+        assert Path(scene).read_text() == "stage"
+        assert paths == {"link": "/arm/link"} and poses == {"link": (1, 2, 3)}
+        assert cameras == ("top",) and quality == 85
+        self.scene = Path(scene)
+
+    monkeypatch.setattr(_CameraProcess, "__init__", launch)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    layer = SimpleNamespace(Export=lambda path: Path(path).write_text("stage"))
+    sim = SimpleNamespace(stage=SimpleNamespace(Flatten=lambda: layer))
+    inner = SimpleNamespace(unwrapped=SimpleNamespace(sim=sim))
+    env = SimpleNamespace(env=inner, drives={"cameras": {"wrist": {}}}, origin=(0, 0, 0))
+    stage = SimpleNamespace(body_paths={"link": "/arm/link"}, env=env, poses=lambda: {"link": (1, 2, 3)})
+    with pytest.raises(ValueError, match="numeric"):
+        RtxCameras(stage, ("top",), 85, "0000:82:00.0")
+    worker = RtxCameras(stage, ("top",), 85, "1")
+    assert not worker.scene.exists()
+
+
+def test_live_policy_comparison_and_frame_check(tmp_path):
+    from ehsbench.arena.benchmark_vr import check_actions, check_images
+    from ehsbench.vr_cameras import encode
+
+    commands = np.zeros((3, 14))
+    path = tmp_path / "commands.npz"
+    np.savez(path, task="lift_tube", seed=0, actions=commands)
+    check_actions(path, "lift_tube", 0, commands)
+    with pytest.raises(ValueError, match="seed"):
+        check_actions(path, "lift_tube", 1, commands)
+    with pytest.raises(ValueError, match="shape"):
+        check_actions(path, "lift_tube", 0, commands[1:])
+    commands[-1, 5] = 1e-14
+    with pytest.raises(ValueError, match="tick 2 channel 5"):
+        check_actions(path, "lift_tube", 0, commands)
+
+    pytest.importorskip("PIL")
+    blank = np.zeros((480, 640, 3), np.uint8)
+    image = blank.copy()
+    image[80:190] = 255
+    first = encode({"top": image}, 80)
+    last = encode({"top": image[::-1]}, 80)
+    assert check_images([first, first, last]) == {"top": 1}
+    with pytest.raises(ValueError, match="frame 1"):
+        check_images([first, encode({"top": blank}, 80), last])
+    with pytest.raises(ValueError, match="Incomplete"):
+        check_images([first, {}])
+
+
+def test_full_rate_camera_follows_early_and_late_control_ticks():
+    from ehsbench.vr_follower import camera_deadline
+
+    dt = 1 / 30
+    due = 0
+    for i in range(300):
+        now = 40 + i * dt + (-1)**i * .003
+        due = camera_deadline(now, due, dt, dt)
+        assert due == now + dt
+
+
+def test_lower_rate_camera_keeps_its_phase_without_bursting():
+    from ehsbench.vr_follower import camera_deadline
+
+    due = submits = 0
+    for i in range(300):
+        next_due = camera_deadline(50 + i / 30, due, .125, 1/30)
+        if next_due is not None:
+            due = next_due
+            submits += 1
+    assert submits == 80
+    due = camera_deadline(100, due, .125, 1/30)
+    assert due == 100.125
+    assert camera_deadline(100.03, due, .125, 1/30) is None

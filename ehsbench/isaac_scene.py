@@ -326,6 +326,7 @@ class StageExport:
         self.camera_geoms = [dict(geom, texture=textures[i]) if i in textures else geom
                              for i, geom in enumerate(self.geoms)]
         self.bodies = list(bodies.values())
+        self.body_paths = {name: path for path, name in bodies.items()}
         self.label = label or f"{env.spec.id} (Isaac Sim)"
         self.camera = camera
         self._realtime = getattr(env, "realtime", None)

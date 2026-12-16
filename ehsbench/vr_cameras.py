@@ -40,6 +40,7 @@ class LatestFrames:
         self._stopping = False
         self.submitted = self.completed = self.published = 0
         self.max_age_ms = self.last_age_ms = 0.0
+        self.last_ready_ms = self.last_wait_ms = 0.0
         self._thread = threading.Thread(target=self._work, name="vr-cameras", daemon=True)
         self._thread.start()
 
@@ -62,9 +63,12 @@ class LatestFrames:
                 raise RuntimeError(f"VR camera worker failed: {self._error}") from self._error
             if self._result is None:
                 return {}
-            start, frames = self._result
+            start, ready, frames = self._result
             self._result = None
-            self.last_age_ms = (time.perf_counter() - start) * 1000
+            now = time.perf_counter()
+            self.last_ready_ms = (ready - start) * 1000
+            self.last_wait_ms = (now - ready) * 1000
+            self.last_age_ms = (now - start) * 1000
             self.max_age_ms = max(self.max_age_ms, self.last_age_ms)
             self.published += 1
             return frames
@@ -81,7 +85,7 @@ class LatestFrames:
                 frames = self._render(snapshot)
                 with self._cv:
                     if generation == self._generation:
-                        self._result = (start, frames)
+                        self._result = (start, time.perf_counter(), frames)
                         self.completed += 1
         except Exception as error:
             with self._cv:
@@ -95,35 +99,36 @@ class LatestFrames:
         self._thread.join(timeout=2)
 
 
-class StageCameras(LatestFrames):
-    """A separate interpreter keeps the GL context and graphics imports out of Kit."""
+def _environment():
+    env = os.environ.copy()
+    # A renderer must never inherit the physics process's CUDA launch hooks.
+    env.pop("EHSBENCH_REALTIME", None)
+    env.pop("LD_PRELOAD", None)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    return env
 
-    def __init__(self, stage, cameras, quality, device=None):
-        env = os.environ.copy()
-        # Do not inherit Kit's CUDA launch hooks or its Python extension path.
-        env.pop("EHSBENCH_REALTIME", None)
-        env.pop("LD_PRELOAD", None)
-        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
-        env.update(PYOPENGL_PLATFORM="egl", MUJOCO_GL="egl", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
-        if device is not None:
-            env["EHSBENCH_RENDER_GPU"] = str(device)
+
+class _CameraProcess(LatestFrames):
+    def __init__(self, command, env, inputs, timeout=30):
         self._conn, child = Pipe()
-        with child:
-            command = [sys.executable, "-m", "ehsbench.vr_cameras", str(child.fileno())]
-            self._process = subprocess.Popen(command, env=env, pass_fds=(child.fileno(),))
         try:
-            args = (stage.meshes, stage.camera_geoms, stage.bodies, stage.env.drives["cameras"]["wrist"],
-                    stage.env.origin, tuple(cameras), quality)
-            self._conn.send((args, stage.poses()))
-            self.device = self._receive()
+            with child:
+                self._process = subprocess.Popen([*command, str(child.fileno())], env=env, pass_fds=(child.fileno(),))
+        except BaseException:
+            self._conn.close()
+            raise
+        try:
+            self._conn.send(inputs)
+            self.device = self._receive(timeout)
         except BaseException:
             self._shutdown()
             raise
         super().__init__(self._draw)
 
-    def _receive(self):
-        if not self._conn.poll(30):
-            raise TimeoutError("No response from the EGL camera worker in 30 seconds")
+    def _receive(self, timeout=30):
+        if not self._conn.poll(timeout):
+            raise TimeoutError(f"No response from the camera worker in {timeout} seconds")
         try:
             ok, value = self._conn.recv()
         except EOFError as error:
@@ -148,6 +153,45 @@ class StageCameras(LatestFrames):
         super().close()
         self._shutdown()
         self._thread.join(timeout=1)
+
+
+class StageCameras(_CameraProcess):
+    """A separate interpreter keeps the GL context and graphics imports out of Kit."""
+
+    def __init__(self, stage, cameras, quality, device=None):
+        env = _environment()
+        env.update(PYOPENGL_PLATFORM="egl", MUJOCO_GL="egl")
+        if device is not None:
+            env["EHSBENCH_RENDER_GPU"] = str(device)
+        args = (stage.meshes, stage.camera_geoms, stage.bodies, stage.env.drives["cameras"]["wrist"],
+                stage.env.origin, tuple(cameras), quality)
+        super().__init__([sys.executable, "-m", "ehsbench.vr_cameras"], env, (args, stage.poses()))
+
+
+class RtxCameras(_CameraProcess):
+    """Send complete pose snapshots to an independent, stopped Kit stage."""
+
+    def __init__(self, stage, cameras, quality, device=None):
+        from tempfile import TemporaryDirectory
+
+        gpu = str(device) if device is not None else os.getenv("CUDA_VISIBLE_DEVICES", "0")
+        if not gpu.isdecimal():
+            raise ValueError("Specify the numeric Kit GPU index with --render-device for isaac-worker")
+        env = _environment()
+        isaac = Path(env.get("ISAAC_PATH", "/isaac-sim"))
+        env.update(ISAAC_PATH=str(isaac), CARB_APP_PATH=str(isaac / "kit"), EXP_PATH=str(isaac / "apps"),
+                   LD_PRELOAD=str(isaac / "kit/libcarb.so"), CUDA_VISIBLE_DEVICES=gpu)
+        # Use exec so the worker has one PID and a closed pipe removes the
+        # last reference to it. The pinned image supplies this environment.
+        command = ["bash", "-c", 'source "$ISAAC_PATH/setup_python_env.sh" && exec "$@"',
+                   "rtx", sys.executable, "-m", "ehsbench.vr_rtx"]
+        with TemporaryDirectory(prefix="ehsbench-rtx-") as directory:
+            file = str(Path(directory) / "scene.usdc")
+            if not stage.env.env.unwrapped.sim.stage.Flatten().Export(file):
+                raise RuntimeError("Could not export the camera stage")
+            inputs = (int(gpu), file, stage.body_paths, stage.env.drives["cameras"]["wrist"],
+                      stage.env.origin, tuple(cameras), quality, stage.poses())
+            super().__init__(command, env, inputs, timeout=300)
 
 
 def _serve(conn: Connection):

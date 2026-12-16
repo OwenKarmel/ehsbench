@@ -41,13 +41,20 @@ In another terminal, with the Quest connected over USB and debugging authorized,
 tools/realtime/vr-docker.sh --check teleop
 tools/realtime/vr-docker.sh --check demo
 tools/realtime/vr-docker.sh --check switch
+tools/realtime/vr-docker.sh --check demo --renderer isaac-worker --render-device 0
 tools/realtime/vr-docker.sh --benchmark --task open_tube --require-realtime \
     --save-commands .cache/open_tube.npz --save-timing .cache/open_tube-times.npz
 ```
 
-The checks use an isolated Docker network. A synthetic WebSocket client drives the grips or watches a demo while a ROS subscriber measures the simulated joints. The switch check selects a new task through the headset menu and changes from teleoperation to a bottle-lifting demo without restarting Kit. These checks cover the message transport and JPEG decoding. They cannot measure motion-to-photon latency on a physical Quest. The benchmark runs the actual policy, simulation, stage poses and camera worker without the network. It reports setup and initial planning separately, measures every subsequent decision, verifies the clock and decodes the last full set of images.
+The checks use an isolated Docker network. A synthetic WebSocket client drives the grips or watches a demo while a ROS subscriber measures the simulated joints. The switch check selects a new task through the headset menu and changes from teleoperation to a bottle-lifting demo without restarting Kit. These checks exercise the message transport and decode each received JPEG. They cannot measure motion-to-photon latency on a physical Quest. The benchmark runs the actual policy, simulation, stage poses and camera worker without the network. It reports setup and initial planning separately, measures every subsequent decision, verifies the clock and decodes the last full set of images.
 
-The default stage renderer exports USD geometry, transforms and materials, then renders four calibrated 640×480 views from the most recent live poses in a separate EGL process. It encodes JPEGs at 8 Hz and replaces a pending view when busy. The headset can also display the scene in 3D. The stage renderer uses rasterized lighting and shadows. Select `--renderer isaac` to compare native Isaac RTX rendering, which performs camera work on the simulation thread. The DROID harness below always uses its original Isaac cameras.
+Use `--check-frames` in a benchmark to retain every delivered JPEG in RAM and decode each one after the timed loop. The check reports changes per view and rejects a blank frame, incomplete sets or a wholly frozen stream. Run again with `--reference-commands .cache/open_tube.npz` to check the decisions made by the live policy against the previous file. That option only reads the file after the policy finishes.
+
+For camera timing add `--pace --camera-hz 30`. At the 30 Hz control rate, the follower requests a snapshot every control step. At lower rates it uses wall time, preserving fractional intervals such as 8 Hz on a 30 Hz control clock. The queue holds the latest pending snapshot and the latest completed set. A busy worker can skip snapshots. Compare `submitted`, `sets`, `missed_sets` and `max_gap_ms`. For each set retrieved by the follower, `ready_ms` covers submission through rendering and encoding, and `wait_ms` covers the subsequent wait for pickup. Their sum is `age_ms`. The benchmark reports each 95th percentile and stores the individual times with `--save-timing`. Network and headset display delays are outside these measurements.
+
+The default stage renderer exports USD geometry, transforms and materials, then renders four calibrated 640×480 views from the most recent live poses in a separate EGL process. It encodes JPEGs at 8 Hz and replaces a pending view when busy. The headset can also display the scene in 3D. The stage renderer uses rasterized lighting and shadows. The DROID harness below always uses its original Isaac cameras.
+
+For native Isaac RTX rendering, select `--renderer isaac` to run camera work on the simulation thread. The experimental `--renderer isaac-worker` starts another Kit process. It opens a flattened USD copy once, keeps its physics stopped and applies the current body poses and calibrated camera matrices for each render. It needs room for a second Kit instance. Lighting, temporal history, and JPEG compression can produce different pixels. The separate scene only follows the exported body poses. Use the in-process renderer to observe other live edits or deformations.
 
 For an existing local Isaac Lab and ROS installation, `REALTIME=1 tools/launch_vr.sh lift_tube both 0` runs the same stage follower. Set `CAMERAS="top right_wrist side"` for a subset and `CAMERAS=""` for control only.
 
@@ -74,6 +81,8 @@ tools/realtime/vr-docker.sh --benchmark --task lift_tube --require-realtime
 ```
 
 This splits the stage views from physics. The physics of one environment stays on one card. Test the stock comparison on the target before relying on a new build.
+
+To try the separate Kit renderer, check Kit’s GPU list against the PCI addresses first. Supply a numeric Kit index with `--renderer isaac-worker --render-device 1` if Kit and CUDA both assign the second card index 1. The worker requests that Kit device and restricts CUDA to the same card. Confirm both processes with `nvidia-smi`. The two-card path still needs hardware validation.
 
 ## Check physics against stock Isaac Sim
 

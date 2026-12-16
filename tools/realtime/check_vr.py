@@ -38,11 +38,15 @@ class Client(FakeHeadset):
         self.task = "lift_bottle" if switch else "lift_tube"
         self.start_at = self.first = self.end = None
         self.panels = {}
-        self.states = 0
+        self.state_times = []
+        self.input_times = []
         self.finished = False
 
     def input(self, _):
-        t = monotonic() - self.start_at if self.start_at is not None else -1.
+        now = monotonic()
+        if self.first is not None and self.end is None:
+            self.input_times.append(now)
+        t = now - self.start_at if self.start_at is not None else -1.
         phase = max(0., t - 1)
         wave = math.sin(1.2 * phase) * min(1., phase)
         return {
@@ -78,15 +82,21 @@ class Client(FakeHeadset):
                         self.finished = True
                         return
                 elif self.first is not None:
+                    received = monotonic()
                     if message[0] == MESSAGE_STATE:
                         self.state = unpack_state(message)
-                        self.states += 1
+                        self.state_times.append(received)
                     elif message[0] == MESSAGE_VIDEO:
                         panel = message[1]
-                        count = self.panels.get(panel, (0, None))[0]
-                        self.panels[panel] = count + 1, message[4:]
+                        self.panels.setdefault(panel, []).append((received, message[4:]))
         except (ConnectionClosed, OSError):
             pass
+
+
+def gaps(times):
+    check(len(times) > 1, "Insufficient samples for timing")
+    intervals = 1000 * np.diff(times)
+    return dict(samples=len(times), p95_ms=float(np.percentile(intervals, 95)), max_ms=float(intervals.max()))
 
 
 def main(check_mode):
@@ -142,18 +152,28 @@ def main(check_mode):
     span = client.end - client.first
     joint_hz = (len(joints) - 1) / (q[-1, 0] - q[0, 0])
     panels = {}
-    for index, (count, jpeg) in client.panels.items():
-        with Image.open(io.BytesIO(jpeg)) as image:
-            check(image.format == "JPEG" and image.size == (640, 480) and np.std(np.asarray(image)) > 1,
-                  f"Invalid image for panel {index}")
-        panels[index] = count / span
+    timing = dict(follower=gaps(q[:, 0]), states=gaps(client.state_times), inputs=gaps(client.input_times))
+    # Decode after the timed interval so validation cannot delay the network reader.
+    changes = {}
+    for index, packets in client.panels.items():
+        timestamps, images = zip(*packets)
+        timing[f"panel_{index}"] = gaps(timestamps)
+        for jpeg in images:
+            with Image.open(io.BytesIO(jpeg)) as image:
+                check(image.format == "JPEG" and image.size == (640, 480), f"Invalid image for panel {index}")
+                small = np.asarray(image.convert("L").resize((64, 48)))
+                check(np.std(small) > 1, f"Blank image for panel {index}")
+        changes[index] = sum(a != b for a, b in zip(images, images[1:]))
+        check(changes[index] > 0, f"Static video for panel {index}")
+        panels[index] = len(packets) / span
     report = dict(mode=mode, task=client.task, switched=switch,
-                  follower_hz=joint_hz, state_hz=client.states / span, panel_hz=panels,
+                  follower_hz=joint_hz, state_hz=len(client.state_times) / span, panel_hz=panels,
+                  packet_gaps=timing, panel_changes=changes, controller_target_hz=client.rate,
                   joint_motion=motion.tolist(), vessel_rise_m=max(heights) - heights[0],
-                  controller_hz=client.rate, triangles=mesh["triangles"], result=client.status["message"])
+                  controller_hz=len(client.input_times) / span, triangles=mesh["triangles"], result=client.status["message"])
     print("EHSBench VR check", json.dumps(report, sort_keys=True), flush=True)
     check(joint_hz > 29.0, "Follower did not sustain the paced 30 Hz control rate")
-    check(client.states / span > 45, "Fewer than 45 state packets per second")
+    check(report["state_hz"] > 45, "Fewer than 45 state packets per second")
     check(len(panels) == 3 and min(panels.values()) > 7.4, "Expected three active 8 Hz panels")
     if mode == "demo":
         check(report["vessel_rise_m"] >= 0.15 and "DEMO: TASK COMPLETE" in report["result"],

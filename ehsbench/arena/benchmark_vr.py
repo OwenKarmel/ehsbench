@@ -22,9 +22,44 @@ from ..vr_follower import DEFAULT_POLICY, make_backend_class
 from .timing import tick_metrics
 
 
-def measure(backend, args):
+def check_images(snapshots):
+    """Decode after timing, while the original JPEG bytes are still available."""
     from PIL import Image
 
+    changes = {name: 0 for name in snapshots[0]}
+    previous = None
+    for index, snapshot in enumerate(snapshots):
+        if snapshot.keys() != changes.keys():
+            raise ValueError(f"Incomplete camera set at frame {index}")
+        for name, jpeg in snapshot.items():
+            with Image.open(io.BytesIO(jpeg)) as frame:
+                if frame.size != rig.C270_RESOLUTION or frame.format != "JPEG":
+                    raise ValueError(f"Unexpected format for {name} at frame {index}")
+                if np.std(np.asarray(frame.convert("L").resize((64, 48)))) < 1:
+                    raise ValueError(f"Blank camera image for {name} at frame {index}")
+            if previous and previous[name] != jpeg:
+                changes[name] += 1
+        previous = snapshot
+    return changes
+
+
+def check_actions(path, task, seed, actions):
+    """Verify the live policy did not change its decisions. Never supply recorded inputs."""
+    with np.load(path, allow_pickle=False) as data:
+        if data["task"].item() != task or data["seed"].item() != seed:
+            raise ValueError("Reference task or seed mismatch")
+        expected = data["actions"]
+    actual = np.asarray(actions)
+    if expected.shape != actual.shape:
+        raise ValueError(f"Expected actions of shape {expected.shape}, got {actual.shape}")
+    if not np.isfinite(actual).all():
+        raise ValueError("Non-finite commands")
+    if not np.array_equal(actual, expected):
+        tick, channel = np.argwhere(actual != expected)[0]
+        raise ValueError(f"First command difference at tick {tick} channel {channel}")
+
+
+def measure(backend, args):
     start = time.perf_counter()
     payload = backend.scene()
     backend.reset(args.seed)
@@ -38,8 +73,10 @@ def measure(backend, args):
     worker = backend._worker
     before = backend.env.realtime.counts() if backend.env.realtime else None
     max_steps = int(backend.time_limit / backend.control_dt)
+    snapshots = []
     last_frames = {}
     actions, elapsed, frame_age, send_times, positions = [], [], [], [], []
+    ready_ms, wait_ms = [], []
     max_lag = 0.0
     for tick in range(max_steps):
         begin = time.perf_counter()
@@ -50,7 +87,11 @@ def measure(backend, args):
             if set(frames) != set(backend.cameras):
                 raise RuntimeError(f"Incomplete camera set {list(frames)}")
             last_frames = frames
+            if args.check_frames:
+                snapshots.append(frames)
             frame_age.append(worker.last_age_ms)
+            ready_ms.append(worker.last_ready_ms)
+            wait_ms.append(worker.last_wait_ms)
             send_times.append(time.perf_counter() - started)
         actions.append(backend._action.copy())
         positions.append(state["bodies"]["vessel"][:3])
@@ -83,20 +124,27 @@ def measure(backend, args):
         report.update({k: getattr(after, k) - getattr(before, k) for k in
                        ("mesh", "fused", "stock", "graph_steps", "multi_partition_iterations")})
         report["last_fallback"] = after.last_fallback
+    if args.reference_commands:
+        check_actions(args.reference_commands, backend.task, args.seed, actions)
+        report["commands_equal"] = True
     if args.save_commands:
         np.savez(args.save_commands, task=backend.task, seed=args.seed, actions=actions)
     if args.save_timing:
-        np.savez(args.save_timing, tick_s=ticks, vessel=positions, frame_s=send_times, age_ms=frame_age)
+        np.savez(args.save_timing, tick_s=ticks, vessel=positions, frame_s=send_times, age_ms=frame_age,
+                 ready_ms=ready_ms, wait_ms=wait_ms)
     if worker:
         if not last_frames:
             raise RuntimeError("The policy finished without any camera frames")
-        for name, jpeg in last_frames.items():
-            with Image.open(io.BytesIO(jpeg)) as frame:
-                frame.load()
-                if frame.size != rig.C270_RESOLUTION or frame.format != "JPEG":
-                    raise RuntimeError(f"Unexpected camera format for {name}")
-                if np.std(np.asarray(frame)) < 1:
-                    raise RuntimeError(f"Blank camera image for {name}")
+        changes = check_images(snapshots or [last_frames])
+        report["frames_checked"] = (len(snapshots) or 1) * len(last_frames)
+        if args.check_frames:
+            report["frame_changes"] = changes
+            if len(snapshots) > 1 and not any(changes.values()):
+                raise RuntimeError("All camera feeds stayed constant throughout the policy")
+        gaps = np.diff([0., *send_times, wall]) * 1000
+        report.update(first_frame_ms=send_times[0] * 1000, max_gap_ms=float(gaps.max()),
+                      p95_gap_ms=float(np.percentile(gaps, 95)),
+                      p95_ready_ms=float(np.percentile(ready_ms, 95)), p95_wait_ms=float(np.percentile(wait_ms, 95)))
         # The first snapshot cannot be requested until the first step.
         # The last one may still be rendering when the episode terminates.
         due = int(wall / backend.camera_period)
@@ -113,15 +161,25 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--policy", default=DEFAULT_POLICY)
     parser.add_argument("--cameras", nargs="*", choices=rig.CAMERAS, default=rig.CAMERAS)
-    parser.add_argument("--renderer", choices=("isaac", "stage"), default="stage")
-    parser.add_argument("--render-device", help="EGL index, GPU UUID or PCI address for stage rendering.")
+    parser.add_argument("--renderer", choices=("isaac", "stage", "isaac-worker"), default="stage")
+    parser.add_argument("--render-device", help="EGL index, UUID or PCI address for stage. Kit GPU index for isaac-worker.")
     parser.add_argument("--camera-hz", type=float, default=8.0)
     parser.add_argument("--pace", action="store_true")
     parser.add_argument("--require-realtime", action="store_true",
                         help="Require the control and camera rates. Allow one tick of lag in paced mode.")
+    parser.add_argument("--check-frames", action="store_true",
+                        help="Keep all delivered JPEGs in memory, decode and check them after timing")
+    parser.add_argument("--reference-commands", type=Path,
+                        help="Require the live policy to issue exactly the saved commands")
     parser.add_argument("--save-commands", type=Path)
     parser.add_argument("--save-timing", type=Path)
     args = parser.parse_args()
+    if args.reference_commands and args.save_commands and args.reference_commands.resolve() == args.save_commands.resolve():
+        parser.error("Use a separate file for the new commands")
+    if not np.isfinite(args.camera_hz) or args.camera_hz < 0:
+        parser.error("Camera rate must be finite and nonnegative")
+    if args.check_frames and (not args.cameras or not args.camera_hz):
+        parser.error("Frame checks require cameras")
     backend = make_backend_class()(args.task, "both", policy=args.policy, cameras=args.cameras,
                                    camera_hz=args.camera_hz, renderer=args.renderer,
                                    render_device=args.render_device)

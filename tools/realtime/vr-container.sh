@@ -15,11 +15,23 @@ if [[ ${1:-} == --benchmark ]]; then
 fi
 test_mode=
 if [[ ${1:-} == --check ]]; then
-    test_mode=${2:-teleop}
-    if [[ $test_mode != demo && $test_mode != teleop && $test_mode != switch || $# -gt 2 ]]; then
-        echo "Usage: vr-docker.sh --check [demo|teleop|switch]" >&2
-        exit 2
+    shift
+    test_mode=teleop
+    if [[ -n ${1:-} && $1 != --* ]]; then
+        test_mode=$1
+        shift
     fi
+    usage() {
+        echo "Usage: vr-docker.sh --check [teleop|demo|switch] [--renderer NAME] [--render-device DEVICE]" >&2
+        exit 2
+    }
+    case "$test_mode" in teleop|demo|switch) ;; *) usage ;; esac
+    render_options=()
+    while (($#)); do
+        [[ $# -ge 2 && ( $1 == --renderer || $1 == --render-device ) ]] || usage
+        render_options+=("$1" "$2")
+        shift 2
+    done
     VR_HOST=127.0.0.1
     if [[ $test_mode == switch ]]; then
         # Each menu action advances the episode number before the lift.
@@ -27,6 +39,7 @@ if [[ ${1:-} == --check ]]; then
     else
         set -- --mode "$test_mode" --task lift_tube --max-episodes 1
     fi
+    set -- "$@" "${render_options[@]}"
 fi
 python tools/realtime/preflight.py
 camera_args=()
