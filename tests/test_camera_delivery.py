@@ -82,12 +82,16 @@ def test_jpeg_budget_changes_the_next_set_once_and_preserves_resolution(monkeypa
     auto, fixed = CameraEncoder(budget), CameraEncoder(82)
     try:
         first = auto(images)
-        assert first == fixed(images)
+        reference = fixed(images)
+        for k in images:
+            # Different Huffman tables must decode to exactly the same RGB.
+            np.testing.assert_array_equal(np.asarray(Image.open(io.BytesIO(first[k]))),
+                                          np.asarray(Image.open(io.BytesIO(reference[k]))))
         assert budget.quality == 66
         second = auto(images)
         assert all(len(second[k]) < len(first[k]) for k in images)
         assert all(Image.open(io.BytesIO(buf)).size == (128, 96) for buf in second.values())
-        assert fixed(images) == first
+        assert fixed(images) == reference
     finally:
         fixed.close()
         auto.close()

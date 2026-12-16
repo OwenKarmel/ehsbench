@@ -50,7 +50,8 @@ def encode(images, quality):
     frames = {}
     for name, image in images.items():
         buffer = io.BytesIO()
-        Image.fromarray(image).save(buffer, format="JPEG", quality=int(quality))
+        Image.fromarray(image).save(buffer, format="JPEG", quality=int(quality),
+                                    optimize=isinstance(quality, JpegBudget))
         frames[name] = buffer.getvalue()
     return quality.observe(frames) if isinstance(quality, JpegBudget) else frames
 
@@ -79,7 +80,12 @@ class CameraEncoder:
         cv = self._cv
         if not bgra:
             image = cv.cvtColor(image, cv.COLOR_RGBA2BGR)
-        ok, data = cv.imencode(".jpg", image, [cv.IMWRITE_JPEG_QUALITY, int(self.quality)])
+        options = [cv.IMWRITE_JPEG_QUALITY, int(self.quality)]
+        if isinstance(self.quality, JpegBudget):
+            # Optimizing Huffman tables costs a second scan, but leaves
+            # more room for detail when the JPEG payload is constrained.
+            options += [cv.IMWRITE_JPEG_OPTIMIZE, 1]
+        ok, data = cv.imencode(".jpg", image, options)
         if not ok:
             raise RuntimeError("JPEG encoding failed")
         return data.tobytes()
