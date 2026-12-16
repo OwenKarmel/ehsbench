@@ -113,6 +113,7 @@ tools/realtime/vr-docker.sh --check lift
 VR_INPUT_HZ=72 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check lift --browser --save-frames lift1
 VR_INPUT_HZ=90 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --check teleop --browser
 VR_INPUT_HZ=90 VR_BROWSER_GPU=1 VR_EYE_SIZE=1440 tools/realtime/vr-docker.sh --check teleop --browser
+VR_INPUT_HZ=90 VR_BROWSER_GPU=1 VR_EYE_SIZE=1440 tools/realtime/vr-docker.sh --check latency
 tools/realtime/vr-docker.sh --check switch --browser
 tools/realtime/vr-docker.sh --check demo --task pick_place_bottle --browser
 VR_DOWN_MBPS=100 VR_RTT_MS=10 tools/realtime/vr-docker.sh --check teleop --browser
@@ -124,6 +125,15 @@ and state. The teleoperation test requires movement of both arms and grippers an
 The right-hand lift replays hand poses derived from a successful seed-zero reference. It uses the running leader's
 IK, ROS control path, ordinary follower and task score. It requires a measured 15 cm rise. The hand trajectory
 does not use image perception. During demo and switch checks the browser observes the live policy.
+
+The `latency` check starts the browser automatically. With both hands held steady it closes and reopens
+both grippers 24 times. The 1.103 s spacing samples different phases of the 30 Hz and 50 Hz loops. The
+ordinary controller button ends this probe by discarding the trial. No object lift is expected. Each pulse
+must have a separate baseline and its own measured command, joint motion and confirmed right wrist view.
+The test fails if any of those is missing. Read `packet_gaps.grip_trials.intervals` for the median, p95
+and extremes, and `events` for individual timings. All durations start at the simulated thumbstick onset.
+A confirmed frame is the first completed wrist view captured after a measured joint response. It does
+not establish when the fingers became perceptibly different to a human.
 
 `VR_INPUT_HZ` defaults to 72. `VR_EYE_SIZE` controls the virtual eye buffer dimensions, 384 pixels square by
 default for software WebGL. `VR_BROWSER_CPUS` accepts a comma-separated list of available CPU numbers. In an

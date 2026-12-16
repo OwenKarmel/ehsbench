@@ -21,6 +21,8 @@ from ehsbench.vr_follower import rig_message
 
 
 class LiftGesture:
+    duration = 23
+
     def __init__(self):
         home = home_action()
         layout = rig_layouts(rig_message(("left", "right"), home), get_robot("b601rs"))
@@ -60,3 +62,24 @@ class LiftGesture:
         return {"right": controller(sample(self.translation), Rotation.from_rotvec(sample(self.turn)).as_matrix(),
                                     squeeze=.6 < seconds < 20, stick_y=stick,
                                     stick=20.1 <= seconds < 22)}  # End a failed attempt.
+
+
+class GripPulses:
+    """Virtual hands only. Probe different phases of both control clocks."""
+
+    count = 24
+    start = 1.35
+    period = 1.103  # Deliberately incommensurate with a 20 or 33.33 ms tick.
+    end = start + count * period
+    duration = int(end) + 4
+
+    def __call__(self, seconds):
+        # Anchor first. Reopen fully and leave time to settle before the
+        # baseline for the next pulse. Hold the stick button to end the test.
+        phase = (seconds - self.start) % self.period if self.start <= seconds < self.end else self.period
+        stick = 1. if phase < .22 else -1. if .30 <= phase < .63 else 0.
+        return {
+            side: controller([.16, sign * .30, .27], squeeze=.6 < seconds < self.end, stick_y=stick,
+                             stick=side == "right" and self.end + .1 <= seconds < self.end + 2.2)
+            for side, sign in (("left", 1), ("right", -1))
+        }

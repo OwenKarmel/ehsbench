@@ -22,7 +22,7 @@ from std_msgs.msg import String
 from websockets.exceptions import ConnectionClosed
 
 from ehsbench.arena.timing import (
-    CameraImages, active_camera_span, confirmed_pixels, grip_response, jpeg_delays, ros_camera_rates,
+    CameraImages, active_camera_span, confirmed_pixels, grip_response, grip_trials, jpeg_delays, ros_camera_rates,
 )
 from vr_leader_bench.fake_headset import FakeHeadset, controller, fetch
 from vr_leader_bench.ros import common
@@ -145,15 +145,13 @@ def run_browser(client):
                 benchDebug.status.mode === 'teleop' && benchDebug.status.task === task &&
                 benchDebug.armVisuals.length === 2""", arg=client.task)
             wait_for_video(page)
-            hz, duration = 240, 23 if client.gesture else 10
+            hz, duration = 240, client.gesture.duration if client.gesture else 10
             track = [client.hands(i / hz) for i in range(hz * duration)]
             page.evaluate("track => { window.probe.track = track; }", dict(hz=hz, samples=track))
         report = observe(page, episode=True, seconds=None, timeout=480, trace=True)
         events = report.pop("frameEvents")
         if client.gesture:
-            stick = page.evaluate("probe.closeAt")
-            report["onset"] = dict(stick=stick, frames=[e for e in events if e["panel"] == 2 and
-                                                        stick is not None and e["confirmed"] >= stick])
+            report["closures"] = page.evaluate("probe.track.closures ?? []")
         report.update(simulated_xr=True, eye_size=eye_size, target_hz=client.rate, rtt_ms=rtt, down_mbps=mbps)
         return report, events
 
@@ -173,6 +171,10 @@ def main(check_mode, camera_hz=30.):
         from vr_lift import LiftGesture
 
         gesture = LiftGesture()
+    elif check_mode == "latency":
+        from vr_lift import GripPulses
+
+        gesture = GripPulses()
     mode = "demo" if switch else "teleop" if gesture else check_mode
     initial_mode = "teleop" if switch else mode
     task = os.environ.get("VR_CHECK_TASK", "lift_tube")
@@ -208,6 +210,7 @@ def main(check_mode, camera_hz=30.):
     node.create_subscription(JointState, common.FOLLOWER_TOPIC, observe, common.sensor_qos())
     node.create_subscription(String, common.SCENE_STATE_TOPIC, scene, common.sensor_qos())
     browser = os.environ.get("VR_CHECK_BROWSER") == "1"
+    check(browser or check_mode != "latency", "The latency test requires the browser probe")
     if gesture and browser:
         node.create_subscription(JointState, common.LEADER_TOPIC,
                                  lambda msg: commands.append(grip_sample(msg)), common.sensor_qos())
@@ -280,8 +283,14 @@ def main(check_mode, camera_hz=30.):
     timing = dict(follower=gaps(q[:, 0]), states=gaps(client.state_times))
     if browser and mode == "teleop":
         if gesture:
-            onset = browser_report.pop("onset")
-            timing["grip_response"] = grip_response(onset.get("stick"), onset.get("frames"), commands, positions)
+            sticks = browser_report.pop("closures")
+            check(sticks, "Missing virtual right-stick onset")
+            wrist = [e for e in browser_draws if e["panel"] == 2 and e["confirmed"] >= sticks[0]]
+            if check_mode == "latency":
+                check(len(sticks) == gesture.count, "The virtual right stick missed a pulse")
+                timing["grip_trials"] = grip_trials(sticks, wrist, commands, positions)
+            else:
+                timing["grip_response"] = grip_response(sticks[0], wrist, commands, positions)
         input_hz = browser_report["sentInputHz"]
         timing["inputs"] = dict(samples=browser_report["inputs"], p95_ms=browser_report["p95InputGapMs"],
                                 jitter_ms=browser_report["inputJitterMs"])
@@ -376,6 +385,8 @@ def main(check_mode, camera_hz=30.):
         check("DEMO: TASK COMPLETE" in report["result"], "The simulated robot did not complete its task")
         if task.startswith("lift_"):
             check(report["vessel_rise_m"] >= 0.15, "The vessel did not rise during the lift")
+    elif check_mode == "latency":
+        check(np.all(motion[:, 6] > .004), "The thumbstick pulses must move both grippers")
     elif gesture:
         check(report["vessel_rise_m"] >= 0.15 and "TASK COMPLETE" in report["result"]
               and motion[1, :6].max() > 0.1 and motion[1, 6] > 0.01,

@@ -224,3 +224,24 @@ def test_grip_response_uses_the_first_wrist_exposure_after_observed_motion():
         grip_response(100, frames[:2], commands, positions)
     with pytest.raises(ValueError, match="baseline"):
         grip_response(100, frames, [], positions)
+
+
+def test_multiple_grip_trials_use_separate_baselines_and_clock_offsets():
+    from ehsbench.arena.timing import grip_trials
+
+    commands, positions, frames = [], [], []
+    for i, (t, offset) in enumerate(((100, 900), (1250, 905))):
+        for rows, delta in ((commands, 10), (positions, 57)):
+            rows.extend((t + offset + d, q) for d, q in ((-70, .03), (-30, .03), (delta, .029)))
+        frames.append(dict(clockOffset=offset, drawn=t + 84, confirmed=t + 98,
+                           capture=t + offset + 63, sequence=i))
+    trials = grip_trials([100, 1250], frames, commands, positions)
+    assert trials["count"] == 2
+    assert [r["sequence"] for r in trials["events"]] == [0, 1]
+    assert [trials["intervals"][k]["median"] for k in
+            ("command_ms", "movement_ms", "capture_ms", "draw_ms", "confirmed_ms")] == [10, 57, 63, 84, 98]
+    # Never use a later pulse to hide an unmeasured response.
+    with pytest.raises(ValueError, match="Missing confirmed"):
+        grip_trials([100, 1250], frames[1:], commands, positions)
+    with pytest.raises(ValueError, match="separate"):
+        grip_trials([100, 100], frames, commands, positions)

@@ -45,7 +45,7 @@ if [[ ${1:-} == --check ]]; then
     fi
 fi
 usage() {
-    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift] [--browser] [--save-frames NAME]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--rtx-tiled] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N]" >&2
+    echo "Usage: vr-docker.sh [--check [teleop|demo|switch|lift|latency] [--browser] [--save-frames NAME]] [--task NAME] [--renderer NAME] [--render-device DEVICE] [--rtx-tiled] [--camera-hz HZ] [--stream-fps FPS] [--jpeg-quality N]" >&2
     exit 2
 }
 # Split leader and sensor options. All other live options go to the follower.
@@ -83,13 +83,13 @@ while (($#)); do
 done
 set -- --task "$task" "${options[@]}"
 if [[ -n $test_mode ]]; then
-    case "$test_mode" in teleop|demo|switch|lift) ;; *) usage ;; esac
+    case "$test_mode" in teleop|demo|switch|lift) ;; latency) browser=1 ;; *) usage ;; esac
     VR_HOST=127.0.0.1
     if [[ $test_mode == switch ]]; then
         # Each menu action advances the episode number before the lift.
         [[ $task == lift_tube ]] || usage
         set -- "$@" --mode teleop --max-episodes 3
-    elif [[ $test_mode == lift ]]; then
+    elif [[ $test_mode == lift || $test_mode == latency ]]; then
         [[ $task == lift_tube ]] || usage
         set -- "$@" --mode teleop --max-episodes 1
     else

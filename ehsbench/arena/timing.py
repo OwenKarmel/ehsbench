@@ -152,3 +152,27 @@ def grip_response(stick, frames, commands, positions):
     return dict(threshold_mm=.1, sequence=view["sequence"], command_ms=command - start,
                 movement_ms=movement - start, capture_ms=view["capture"] - start,
                 draw_ms=view["drawn"] - stick, confirmed_ms=view["confirmed"] - stick)
+
+
+def grip_trials(sticks, frames, commands, positions):
+    """Measure every virtual right-stick closure without matching a later pulse."""
+    if not sticks or any(b - a < 800 for a, b in zip(sticks, sticks[1:])):
+        raise ValueError("Expected separate gripper trials with a settled baseline")
+    events = []
+    for stick in sticks:
+        # Use the local clock probe for this onset. Require an actual
+        # command, measured motion and a confirmed view within this trial.
+        views = [frame for frame in frames if stick <= frame["confirmed"] < stick + 500]
+        if not views:
+            raise ValueError("Missing confirmed wrist images during a gripper trial")
+        end = stick + views[0]["clockOffset"] + 500
+        trial = grip_response(stick, views, [(t, q) for t, q in commands if t < end],
+                              [(t, q) for t, q in positions if t < end])
+        if trial["movement_ms"] < trial["command_ms"]:
+            raise ValueError("Gripper moved before the measured command")
+        events.append(trial)
+    stats = {}
+    for field in ("command_ms", "movement_ms", "capture_ms", "draw_ms", "confirmed_ms"):
+        values = [sample[field] for sample in events]
+        stats[field] = dict(zip(("min", "median", "p95", "max"), np.percentile(values, [0, 50, 95, 100])))
+    return dict(count=len(events), intervals=stats, events=events)
