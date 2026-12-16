@@ -1,5 +1,7 @@
 # Real-time Isaac Sim control and validation
 
+The [30 FPS camera results](VR_CAMERA_RESULTS.md) cover the six live manipulation tasks, ROS 2, stereo WebXR, hands moving under simulated controller input and tests under constrained bandwidth.
+
 Use the opt-in launchers from the repository root. The adapter targets one simulated environment in the pinned Arena image. EHSBench uses two B601-RS arms, 30 Hz control, eight 1/240 s physics steps per action, 192 position iterations and one velocity iteration. The DROID Harbor tasks use their own controller and physics settings. Neither benchmark drops physics steps to catch up.
 
 The [measured results and remaining timing limits](RESULTS.md) give per-task throughput, missed deadlines, contact comparisons and camera latency. The two-arm live timings include policy and image generation. See the [offline policy check](#recheck-planner-decisions-offline) to test a new IK build on saved observations without a GPU.

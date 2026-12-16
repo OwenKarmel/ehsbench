@@ -1,5 +1,8 @@
 # 30 FPS camera teleoperation
 
+See the [four-camera measurements](VR_CAMERA_RESULTS.md) for delivery rates, timing,
+renderer comparisons and the limits of the virtual headset measurements.
+
 Use the accelerated Isaac Lab launchers with the matching spectator-enabled VR bridge. Keep ROS in a dedicated
 simulation domain. Both arms run at 30 commands per second with the original eight 1/240 s physics steps per
 command, 192 position iterations and one velocity iteration. The four calibrated 640×480 cameras observe those

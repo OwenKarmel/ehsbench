@@ -1,5 +1,7 @@
 # Isaac Sim measurements on the RTX 5060
 
+This report records the original physics validation and camera configurations, including the earlier 8 Hz setup. For the independent 30 Hz camera branch see the [VR delivery measurements](VR_CAMERA_RESULTS.md).
+
 Tests ran on December 15–16, 2026 ET with a Ryzen 7 5700X, one RTX 5060 with 8 GB, driver 620.73, Arena image `isaaclab_arena:a72262a0f1`, Isaac Sim 6.2.0 RC 14 and PhysX GPU 110.4.4. Each physics benchmark started a fresh process with one simulated environment. Rates divide simulated time by wall time. Averages above 1× can include missed deadlines. Unless stated otherwise the clock excludes startup, asset loading, reset, settling, initial policy planning and post-run checks.
 
 Use the [validation guide](README.md) for the launch and comparison commands. The development machine also has a local report under `.cache/validation-20261215/index.html`. It contains per-tick plots, JSON links, test images and links to the corresponding camera audits. Raw physics archives are kept next to the JSON reports. Run `./verify.sh` there for a CPU-only check with the existing Arena Docker image and networking disabled. In a Python environment with NumPy, use `python3 verify.py`. Add `--strict` to fail on the observed net force differences or `--require-realtime` to reject a policy averaging 1× or lower. Generated data and binaries are outside Git.
