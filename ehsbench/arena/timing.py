@@ -5,6 +5,36 @@ from __future__ import annotations
 import numpy as np
 
 
+class CameraImages:
+    """Offline validation. Count full decoded RGB images independently of JPEG tags."""
+
+    def __init__(self, name):
+        self.name = name
+        self.seen = set()
+        self.previous = None
+        self.changes = self.count = 0
+
+    def add(self, jpeg):
+        import hashlib
+        import io
+        from PIL import Image
+
+        from .. import rig
+
+        with Image.open(io.BytesIO(jpeg)) as frame:
+            if frame.size != rig.C270_RESOLUTION or frame.format != "JPEG":
+                raise ValueError(f"Unexpected format for {self.name} at frame {self.count}")
+            if np.std(np.asarray(frame.convert("L").resize((64, 48)))) < 1:
+                raise ValueError(f"Blank camera image for {self.name} at frame {self.count}")
+            pixels = frame if frame.mode == "RGB" else frame.convert("RGB")
+            digest = hashlib.sha256(pixels.tobytes()).digest()
+        self.seen.add(digest)
+        if self.count and self.previous != digest:
+            self.changes += 1
+        self.count += 1
+        self.previous = digest
+
+
 def tick_metrics(intervals, period: float) -> dict:
     """Compute throughput statistics and how much work a fixed-rate input could queue.
 

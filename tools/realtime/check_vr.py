@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-import io
 import json
 import math
 import os
@@ -17,13 +16,12 @@ from time import monotonic, time_ns
 from urllib.error import URLError
 
 import numpy as np
-from PIL import Image
 import rclpy
 from sensor_msgs.msg import CompressedImage, JointState
 from std_msgs.msg import String
 from websockets.exceptions import ConnectionClosed
 
-from ehsbench.arena.timing import active_camera_span, jpeg_delays, ros_camera_rates
+from ehsbench.arena.timing import CameraImages, active_camera_span, jpeg_delays, ros_camera_rates
 from vr_leader_bench.fake_headset import FakeHeadset, controller, fetch
 from vr_leader_bench.ros import common
 from vr_leader_bench.vr.scene import MESSAGE_STATE, MESSAGE_VIDEO, unpack_state
@@ -274,6 +272,7 @@ def main(check_mode, camera_hz=30.):
     ros_active = {name: len(packets) / ros_active_s for name, packets in cameras.items()}
     ws_active = {i: len(packets) / ws_active_s for i, packets in client.panels.items()}
     changes, video, transport = {}, {}, {}
+    arrivals_by_capture = {}
     for index, packets in client.panels.items():
         timestamps, arrivals, images = zip(*packets)
         timing[f"panel_{index}"] = gaps(timestamps)
@@ -281,19 +280,21 @@ def main(check_mode, camera_hz=30.):
         video[index] = frame_metrics(arrivals, stamps)
         transport[index] = jpeg_delays(published, [(end, (t.stream, t.sequence)) for end, t in zip(arrivals, stamps)])
         video[index]["first_to_last_hz"] = (len(packets) - 1) / (timestamps[-1] - timestamps[0])
-        changes[index] = 0
-        previous = None
-        for jpeg in images:
-            with Image.open(io.BytesIO(jpeg)) as image:
-                check(image.format == "JPEG" and image.size == (640, 480), f"Invalid image for panel {index}")
-                small = np.asarray(image.convert("L").resize((64, 48)))
-                check(np.std(small) > 1, f"Blank image for panel {index}")
-                # Compare decoded pixels. The JPEG metadata changes even in a static view.
-                pixels = image.tobytes()
-                changes[index] += int(previous is not None and pixels != previous)
-                previous = pixels
+        audit = CameraImages(f"panel {index}")
+        for jpeg, received, tag in zip(images, arrivals, stamps):
+            audit.add(jpeg)
+            arrivals_by_capture.setdefault((tag.sequence, tag.captured_ns), {})[index] = received
+        changes[index] = audit.changes
+        video[index].update(distinct_images=len(audit.seen), distinct_hz=len(audit.seen) / ws_active_s,
+                            mbps=sum(map(len, images)) * 8e-6 / ws_active_s)
         check(changes[index] > 0, f"Static video for panel {index}")
         panels[index] = len(packets) / span
+    # Only compare matching exposures. Report incomplete sets too, even
+    # when each camera independently meets its rate target.
+    skew = [(max(group.values()) - min(group.values())) / 1e6
+            for group in arrivals_by_capture.values() if len(group) == 3]
+    synchronization = dict(complete=len(skew), incomplete=len(arrivals_by_capture) - len(skew),
+                           p95_skew_ms=float(np.percentile(skew, 95)) if skew else None)
     report = dict(check=check_mode, https=True, mode=mode, task=client.task, switched=switch,
                   ros_window_s=ros_span, client_window_s=span, pose_hz=step_hz, source_steps=source["steps"],
                   ros_active_s=ros_active_s, client_active_s=ws_active_s,
@@ -301,7 +302,7 @@ def main(check_mode, camera_hz=30.):
                   requested_hz=camera_hz, ros_camera_hz=camera_rates, ready_to_client=transport,
                   follower_hz=joint_hz, state_hz=len(client.state_times) / span, panel_hz=panels,
                   packet_gaps=timing, panel_changes=changes, controller_target_hz=client.rate,
-                  panel_target_hz=target, video=video,
+                  panel_target_hz=target, video=video, synchronization=synchronization,
                   joint_motion=motion.tolist(), vessel_rise_m=max(heights) - heights[0],
                   controller_hz=input_hz, browser=browser_report,
                   triangles=mesh["triangles"], result=client.status["message"])

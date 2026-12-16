@@ -8,7 +8,6 @@ and headset timing run the leader and follower together.
 from __future__ import annotations
 
 import argparse
-import io
 import json
 from pathlib import Path
 import time
@@ -16,33 +15,24 @@ import traceback
 
 import numpy as np
 
-from .. import rig
 from ..tasks import TASKS
 from ..vr_follower import DEFAULT_POLICY, add_camera_args, check_camera_args, make_backend_class
-from .timing import tick_metrics
+from .timing import CameraImages, tick_metrics
+
+
+def audit_images(snapshots):
+    """Decode after timing, while the original JPEG bytes are still available."""
+    cameras = {name: CameraImages(name) for name in snapshots[0]}
+    for index, snapshot in enumerate(snapshots):
+        if snapshot.keys() != cameras.keys():
+            raise ValueError(f"Incomplete camera set at frame {index}")
+        for name, jpeg in snapshot.items():
+            cameras[name].add(jpeg)
+    return cameras
 
 
 def check_images(snapshots):
-    """Decode after timing, while the original JPEG bytes are still available."""
-    from PIL import Image
-
-    changes = {name: 0 for name in snapshots[0]}
-    previous = {}
-    for index, snapshot in enumerate(snapshots):
-        if snapshot.keys() != changes.keys():
-            raise ValueError(f"Incomplete camera set at frame {index}")
-        for name, jpeg in snapshot.items():
-            with Image.open(io.BytesIO(jpeg)) as frame:
-                if frame.size != rig.C270_RESOLUTION or frame.format != "JPEG":
-                    raise ValueError(f"Unexpected format for {name} at frame {index}")
-                if np.std(np.asarray(frame.convert("L").resize((64, 48)))) < 1:
-                    raise ValueError(f"Blank camera image for {name} at frame {index}")
-                # A metadata-only change must never count as a camera moving.
-                pixels = frame.tobytes()
-            if name in previous and previous[name] != pixels:
-                changes[name] += 1
-            previous[name] = pixels
-    return changes
+    return {name: camera.changes for name, camera in audit_images(snapshots).items()}
 
 
 def check_actions(path, task, seed, actions):
@@ -183,15 +173,18 @@ def measure(backend, args):
     if worker:
         if not last_frames:
             raise RuntimeError("The policy finished without any camera frames")
-        changes = check_images(snapshots or [last_frames])
+        cameras = audit_images(snapshots or [last_frames])
         report["frames_checked"] = (len(snapshots) or 1) * len(last_frames)
         if args.check_frames:
-            report["frame_changes"] = changes
-            if len(snapshots) > 1 and not any(changes.values()):
+            report["frame_changes"] = {name: c.changes for name, c in cameras.items()}
+            report["distinct_images"] = {name: len(c.seen) for name, c in cameras.items()}
+            if len(snapshots) > 1 and not any(report["frame_changes"].values()):
                 raise RuntimeError("All camera feeds stayed constant throughout the policy")
         # Include any final render time in the camera denominator, and
         # account for a slow final render independently of the physics loop.
         camera_wall = max(wall, send_times[-1])
+        if args.check_frames:
+            report["distinct_hz"] = {name: len(c.seen) / camera_wall for name, c in cameras.items()}
         gaps = np.diff([0., *send_times, camera_wall]) * 1000
         report.update(first_frame_ms=send_times[0] * 1000, max_gap_ms=float(gaps.max()),
                       p95_gap_ms=float(np.percentile(gaps, 95)),

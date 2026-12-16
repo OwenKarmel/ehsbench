@@ -127,6 +127,10 @@ def test_renderer_profile_only_replays_distinct_poses_after_live_delivery():
         jpeg = live[0]["top"]
         tagged = {"top": jpeg[:2] + b"\xff\xfe\x00\x05abc" + jpeg[2:]}
         assert check_images([live[0], tagged]) == {"top": 0}
+        from ehsbench.arena.benchmark_vr import audit_images
+
+        audit = audit_images([live[0], tagged, draw(poses[1]), live[0]])["top"]
+        assert audit.changes == 2 and audit.count == 4 and len(audit.seen) == 2
     finally:
         worker.close()
 
