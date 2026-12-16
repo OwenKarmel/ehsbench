@@ -113,7 +113,17 @@ def launch():
         if "/persistent/physics/numThreads" not in opts:
             kwargs["kit_args"] = (opts + " --/persistent/physics/numThreads=0").strip()
         original(self, *args, **kwargs)
+        from isaaclab.envs import ManagerBasedEnv
         from isaaclab.sim import SimulationContext
+
+        from ehsbench.arena.control import prepare
+
+        reset = ManagerBasedEnv.reset
+
+        def ready(env, *args, **kwargs):
+            result = reset(env, *args, **kwargs)
+            prepare(env)
+            return result
 
         step = SimulationContext.step
         close = self.app.close
@@ -130,9 +140,11 @@ def launch():
             if engine is not None:
                 print(f"PhysX accelerator {engine.counts()}", flush=True)
                 engine.close()
+            ManagerBasedEnv.reset = reset
             SimulationContext.step = step
             return close(*args, **kwargs)
 
+        ManagerBasedEnv.reset = ready
         SimulationContext.step = advance
         self.app.close = shutdown
 

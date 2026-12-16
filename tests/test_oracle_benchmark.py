@@ -34,3 +34,22 @@ def test_oracle_comparison_checks_actions_outcomes_and_substeps(tmp_path):
     assert {k: value["first"] for k, value in result.items()} == {
         "actions": 0, "outcomes": 1, "physics.robot.joints": 11,
     }
+
+
+def test_wrenches_and_contact_views_are_sampled_at_the_actual_physics_dt():
+    from types import SimpleNamespace
+    from ehsbench.arena.benchmark import force_trace_fields, has_forces
+
+    view = SimpleNamespace(get_net_normal_contact_forces=lambda dt: ("normal", dt),
+                           get_net_friction_contact_forces=lambda dt: ("friction", dt))
+    arm = SimpleNamespace(root_view=SimpleNamespace(get_link_incoming_joint_force=lambda: 2))
+    env = SimpleNamespace(arms={"robot": arm}, env=SimpleNamespace(unwrapped=SimpleNamespace(physics_dt=1/120)),
+                          scene=SimpleNamespace(sensors={"camera": object(), "hand": SimpleNamespace(contact_view=view)}))
+    fields = force_trace_fields(env)
+    assert has_forces(fields)
+    assert not has_forces(["physics.robot.links", "physics.robot.speeds"])
+    assert {k: f() for k, f in fields.items()} == {
+        "physics.robot.wrenches": 2,
+        "physics.hand.normal": ("normal", 1/120),
+        "physics.hand.friction": ("friction", 1/120),
+    }

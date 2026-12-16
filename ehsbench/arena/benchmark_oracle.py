@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from .benchmark import compare, physics_trace
+from .benchmark import compare, has_forces, physics_trace
 
 
 def check_clock(steps, count, dt, decimation, control_hz):
@@ -59,7 +59,11 @@ class Monitor:
         self.before = self.engine.counts() if self.engine else None
         proxy = SimpleNamespace(env=robot._env, arms=base.scene.articulations, scene=base.scene,
                                 _objects=lambda: list(base.scene.rigid_objects))
-        self.samples = self.trace.enter_context(physics_trace(proxy, self.sampling))
+        forces = self.args.trace_forces
+        if self.args.reference:
+            with np.load(self.args.reference, allow_pickle=False) as fields:
+                forces = forces or has_forces(fields.files)
+        self.samples = self.trace.enter_context(physics_trace(proxy, self.sampling, forces=forces))
         phy = base.cfg.sim.physics
         self.config = dict(task=self.args.task_dir.name, seed=self.args.seed, embodiment=robot.spec.embodiment,
                            cameras={c.name: c.px for c in robot.spec.cameras}, control_hz=robot.spec.control_hz,
@@ -67,7 +71,12 @@ class Monitor:
                            max_position=phy.max_position_iteration_count, max_velocity=phy.max_velocity_iteration_count,
                            partitions=phy.gpu_max_num_partitions, objects=proxy._objects(), device=str(base.device),
                            joints={name: list(arm.joint_names) for name, arm in proxy.arms.items()},
-                           setup_s=time.perf_counter() - self.begin, tracing=self.sampling)
+                           setup_s=time.perf_counter() - self.begin, tracing=self.sampling, force_trace=forces)
+        if hasattr(base, "_ehsbench_prefill"):
+            self.config["prefill_count"], self.config["prefill_s"] = base._ehsbench_prefill
+        self.graphs = [term.apply_actions for term in base.action_manager._terms.values()
+                       if hasattr(term.apply_actions, "replays")]
+        self.initial_replays = sum(g.replays for g in self.graphs)
         print("Oracle config", json.dumps(self.config), flush=True)
 
     def on_frame(self, frames, duration):
@@ -92,6 +101,7 @@ class Monitor:
             after = self.engine.counts()
             counts = {key: after[i] - self.before[i] for i, key in enumerate(after._fields) if key != "last_fallback"}
             self.config.update(counts=counts, last_fallback=after.last_fallback)
+        self.config["ik_graph_replays"] = sum(g.replays for g in self.graphs) - self.initial_replays
         result = json.loads((self.args.out / "result.json").read_text())
         wall = self.end - self.start
         report = dict(self.config, steps=steps, physics_steps=count, simulated_s=sim_s, wall_s=wall,
@@ -188,10 +198,14 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--profile", action="store_true", help="Save a cProfile report for the rollout")
     parser.add_argument("--trace", action="store_true", help="Save all physics samples and control actions")
+    parser.add_argument("--trace-forces", action="store_true",
+                        help="also trace every link wrench and each existing sensor's normal and friction forces")
     parser.add_argument("--reference", type=Path, help="Compare with a fresh stock trace, without replaying actions")
     parser.add_argument("--require-realtime", action="store_true")
     parser.add_argument("--require-success", action="store_true")
     args = parser.parse_args()
+    if args.trace_forces:
+        args.trace = True
     if args.reference and args.out.resolve() == args.reference.parent.resolve():
         parser.error("Choose a separate output directory for the comparison run")
     from mrrobo.harbor.oracle_episode import main as oracle

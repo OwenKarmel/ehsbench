@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
 from contextlib import contextmanager
 import json
 from pathlib import Path
@@ -64,8 +65,26 @@ def compare(actual, reference) -> dict:
     return errors
 
 
+def force_trace_fields(env):
+    """Read existing PhysX views. Do not create reporters or change contact flags."""
+    fields = {}
+    for name, arm in env.arms.items():
+        fields[f"physics.{name}.wrenches"] = arm.root_view.get_link_incoming_joint_force
+    dt = env.env.unwrapped.physics_dt
+    for name, sensor in env.scene.sensors.items():
+        view = getattr(sensor, "contact_view", None)
+        if view is not None:
+            fields[f"physics.{name}.normal"] = partial(view.get_net_normal_contact_forces, dt)
+            fields[f"physics.{name}.friction"] = partial(view.get_net_friction_contact_forces, dt)
+    return fields
+
+
+def has_forces(fields):
+    return any(k.startswith("physics.") and k.endswith(".wrenches") for k in fields)
+
+
 @contextmanager
-def physics_trace(env, enabled):
+def physics_trace(env, enabled, *, forces=False):
     """Sample directly after each fetch, before Lab can reset a finished episode."""
     if not enabled:
         yield {}
@@ -86,6 +105,8 @@ def physics_trace(env, enabled):
         view = env.scene[name].root_view
         sources[f"physics.{name}.transform"] = view.get_transforms
         sources[f"physics.{name}.velocity"] = view.get_velocities
+    if forces:
+        sources.update(force_trace_fields(env))
     records, buffers, frames = {}, {}, []
     step = sim.step
     previous = vars(sim).get("step")
@@ -146,7 +167,8 @@ def run(env, args, reference=None) -> dict:
     first = sim.get_physics_step_count()
     before = env.realtime.counts() if env.realtime else None
     capture = args.physics_trace or (reference is not None and any(k.startswith("physics.") for k in reference))
-    with physics_trace(env, capture) as samples:
+    forces = args.trace_forces or (reference is not None and has_forces(reference))
+    with physics_trace(env, capture, forces=forces) as samples:
         torch.cuda.synchronize()
         max_lag = 0.0
         start = time.perf_counter()
@@ -201,6 +223,7 @@ def run(env, args, reference=None) -> dict:
                 raise RuntimeError(f"Recorded {len(series)} of {count} steps for {key}")
             actual[key] = series
         summary["physics_trace"] = capture
+        summary["force_trace"] = forces
         actual.update(actions=np.stack(actions), outcomes=np.asarray(outcomes, dtype=np.uint8))
         if not all(np.isfinite(v).all() for v in actual.values()):
             raise RuntimeError("Non-finite physics result")
@@ -234,6 +257,8 @@ def main():
     parser.add_argument("--save", type=Path, help="write an NPZ trajectory, including the settled initial state")
     parser.add_argument("--physics-trace", action="store_true",
                         help="also save all link and body poses and velocities at 240 Hz (adds readback overhead)")
+    parser.add_argument("--trace-forces", action="store_true",
+                        help="include link wrenches and contact sensor normal and friction forces at 240 Hz")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--reference", type=Path, help="replay all commands in an NPZ and check for exact equality")
     source.add_argument("--commands", type=Path, help="drive all joint targets saved by benchmark_vr")
@@ -262,6 +287,8 @@ def main():
         parser.error(str(error))
     if args.scripted and (args.task != "lift_tube" or args.seed != 0):
         parser.error("The scripted lift is for lift_tube seed 0")
+    if args.trace_forces:
+        args.physics_trace = True
     if args.physics_trace and not args.save:
         parser.error("--physics-trace requires --save. Replay detects 240 Hz traces automatically")
     if args.steps <= 0:
