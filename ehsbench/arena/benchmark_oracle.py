@@ -96,6 +96,8 @@ class Monitor:
                            partitions=phy.gpu_max_num_partitions, objects=proxy._objects(), device=str(base.device),
                            joints={name: list(arm.joint_names) for name, arm in proxy.arms.items()},
                            setup_s=time.perf_counter() - self.begin, tracing=self.sampling, force_trace=forces)
+        self.config["on_demand_fabric"] = getattr(base, "_ehsbench_on_demand", False)
+        self.config["physx_backend"] = self.engine.backend if self.engine else "stock"
         if hasattr(base, "_ehsbench_prefill"):
             self.config["prefill_count"], self.config["prefill_s"] = base._ehsbench_prefill
         self.graphs = [term.apply_actions for term in base.action_manager._terms.values()

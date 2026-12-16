@@ -118,7 +118,7 @@ The shared launcher supports Isaac Lab scripts that create their app with `AppLa
 - `--baseline` bypasses the wrapper. To keep the Lab controls while excluding the private CUDA adapter, set `EHSBENCH_PHYSX=stock`. This is also a way to try the control path when the GPU plugin version differs. Retest compatibility with that Lab version.
 - For one CUDA environment, an eligible damped pose controller captures its tensor calculations in a CUDA graph. It checks current tensor identities, reads live poses and Jacobians, and writes the resulting targets every substep. Set `EHSBENCH_CONTROL_GRAPH=0` to disable it. Set `EHSBENCH_WARP_COMMANDS=0` to turn off reusable Warp commands for sensor timestamps and target writes.
 - If explicit reset consumes the last precomputed Arena layout, the adapter prepares the next batch during setup. This moves the layout solve out of the terminal automatic reset. Set `EHSBENCH_PREFILL_LAYOUTS=0` to keep the original scheduling.
-- In camera-enabled headless mode the adapter can stop updates to the unused desktop viewport. Set `EHSBENCH_DISABLE_VIEWPORT=0` to restore them.
+- In camera-enabled headless mode the adapter can stop updates to the unused desktop viewport. Set `EHSBENCH_DISABLE_VIEWPORT=0` to restore them. On the pinned PhysX backend, headless RTX cameras also use the built-in on-demand Fabric refresh. Each capture requests the latest transforms. For custom code that reads Fabric between captures set `EHSBENCH_ON_DEMAND_FABRIC=0`. Contact sensors still refresh their PhysX buffers on every substep.
 
 ### Solver paths
 

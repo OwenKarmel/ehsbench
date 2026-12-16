@@ -13,11 +13,12 @@ import warnings
 class SensorClock:
     """Advance the unmodified SensorBase timestamp kernel with stable buffers."""
 
-    def __init__(self, sensor, warp, kernel):
+    def __init__(self, sensor, warp, kernel, *, contact=False):
         self.sensor = sensor
         self.original = sensor.update
         self.warp = warp
         self.kernel = kernel
+        self.contact = contact
         self.signature = None
 
     def __call__(self, dt, force_recompute=False):
@@ -42,6 +43,14 @@ class SensorClock:
         self.launch.launch()
         if force_recompute:
             s._update_outdated_buffers(force_recompute=force_recompute)
+        if self.contact:
+            # Match BaseContactSensor.update and PhysX ContactSensor.update.
+            # PhysX clears a lost contact on exactly one step. A lazy getter
+            # must still see that transient even when nobody reads the data.
+            if s.cfg.history_length > 0:
+                s._update_outdated_buffers()
+            if s._data_dirty:
+                s._fetch_physx_buffers(include_pose=False)
 
 
 class PositionCommands:
@@ -102,10 +111,12 @@ def prepare_commands(scene):
     from isaaclab.sensors.sensor_base import SensorBase, update_timestamp_kernel
 
     for sensor in scene.sensors.values():
-        # Leave subclasses with their own update (notably contact sensors)
-        # completely intact. They must read PhysX on each and every substep.
-        if getattr(sensor.update, "__func__", None) is SensorBase.update and str(sensor.device).startswith("cuda"):
-            sensor.update = SensorClock(sensor, wp, update_timestamp_kernel)
+        update = getattr(sensor.update, "__func__", None)
+        kind = type(sensor)
+        contact = (kind.__module__ == "isaaclab_physx.sensors.contact_sensor.contact_sensor"
+                   and kind.__name__ == "ContactSensor" and update is kind.update)
+        if (update is SensorBase.update or contact) and str(sensor.device).startswith("cuda"):
+            sensor.update = SensorClock(sensor, wp, update_timestamp_kernel, contact=contact)
     for arm in scene.articulations.values():
         target = getattr(getattr(arm, "actuators", None), "target_command", None)
         if (type(target) is ActuatorTargetCommand and str(arm.device).startswith("cuda")

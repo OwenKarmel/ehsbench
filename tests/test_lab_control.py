@@ -104,3 +104,64 @@ def test_position_commands_reuse_the_write_but_always_stage_new_targets():
     assert calls == [("record", 12), ("write", 0.5), ("stage", "position"), ("write", 0.9),
                      ("stage", "position"), ("record", 14), ("write", -1.0), ("stage", "position"),
                      ("original", "velocity")]
+
+
+def test_contact_clock_reads_every_substep_and_respects_history():
+    from ehsbench.arena.commands import SensorClock
+
+    log = []
+    sensor = SimpleNamespace(update=None, _is_initialized=True, _num_envs=1, _device="cuda:0",
+                             _is_outdated=SimpleNamespace(ptr=10), _timestamp=SimpleNamespace(ptr=11),
+                             _timestamp_last_update=SimpleNamespace(ptr=12),
+                             cfg=SimpleNamespace(update_period=0.25, history_length=0),
+                             _fetch_physx_buffers=lambda include_pose: log.append(("physx", include_pose)))
+
+    def refresh(force_recompute=False):
+        if sensor._data_dirty:
+            log.append(("refresh", force_recompute))
+            sensor._data_dirty = False
+
+    sensor._update_outdated_buffers = refresh
+    command = SimpleNamespace(launch=lambda: log.append("clock"))
+    update = SensorClock(sensor, SimpleNamespace(launch=lambda *a, **kw: command), None, contact=True)
+    update(0.01)
+    update(0.01)
+    update(0.01, force_recompute=True)
+    sensor.cfg.history_length = 2
+    update(0.01)
+    update(0.01, force_recompute=True)
+    assert log == ["clock", ("physx", False), "clock", ("physx", False),
+                   "clock", ("refresh", True), "clock", ("refresh", False), "clock", ("refresh", True)]
+
+
+def test_on_demand_refresh_only_for_headless_physx_rtx(monkeypatch):
+    from ehsbench.arena.control import _camera_refresh_on_demand
+
+    monkeypatch.delenv("LIVESTREAM", raising=False)
+    renderer = type("IsaacRtxRenderer", (), {"__module__": "isaaclab_physx.renderers.isaac_rtx_renderer"})()
+    backend = type("PhysxSceneDataBackend", (), {"__module__": "isaaclab_physx.physics.physx_manager",
+                                                 "_update_fabric": lambda self: None})()
+    changes, settings = [], {}
+    sim = SimpleNamespace(has_gui=False, _xr_enabled=False, has_offscreen_render=True, visualizers=[],
+                          _pending_visualizers=[], _render_callbacks={"physx_headless_video_pump": object()},
+                          get_setting=settings.get, set_setting=lambda *args: changes.append(args),
+                          physics_manager=SimpleNamespace(get_scene_data_backend=lambda: backend))
+    sensors = {"contact": object()}
+    env = SimpleNamespace(sim=sim, scene=SimpleNamespace(sensors=sensors))
+    assert not _camera_refresh_on_demand(env)
+    sensors["camera"] = SimpleNamespace(_renderer=renderer)
+    for key, value in (("has_gui", True), ("_xr_enabled", True), ("has_offscreen_render", False),
+                       ("visualizers", [object()]), ("_pending_visualizers", [object()]),
+                       ("_render_callbacks", {"recording": object()})):
+        with monkeypatch.context() as override:
+            override.setattr(sim, key, value)
+            assert not _camera_refresh_on_demand(env)
+    settings["/isaaclab/video/enabled"] = True
+    assert not _camera_refresh_on_demand(env)
+    settings.clear()
+    sensors["extra"] = SimpleNamespace(_renderer=object())
+    assert not _camera_refresh_on_demand(env)
+    del sensors["extra"]
+    assert not changes
+    assert _camera_refresh_on_demand(env)
+    assert changes == [("/physics/fabricUpdateTransformations", False)]

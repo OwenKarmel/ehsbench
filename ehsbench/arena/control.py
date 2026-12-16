@@ -126,10 +126,48 @@ def prefill(pool):
     return size
 
 
+def _camera_refresh_on_demand(env):
+    """Let the PhysX scene data backend refresh Fabric on each RTX request.
+
+    Do not throttle the renderer, its generation counter or any sensor. The
+    pinned backend forces a transform update from the current physics state
+    whenever a camera asks for it. Other display clients may read Fabric
+    outside that path, so leave continuous publishing on for them.
+    """
+    sim = env.sim
+    if (sim.has_gui or sim._xr_enabled or sim.visualizers or sim._pending_visualizers
+            or not sim.has_offscreen_render or set(sim._render_callbacks) - {"physx_headless_video_pump"}
+            or os.getenv("LIVESTREAM", "0") != "0"
+            or any(sim.get_setting(key) for key in
+                   ("/app/livestream/enabled", "/app/window/enabled", "/isaaclab/video/enabled"))):
+        return False
+    backend = sim.physics_manager.get_scene_data_backend()
+    if (type(backend).__module__ != "isaaclab_physx.physics.physx_manager"
+            or type(backend).__name__ != "PhysxSceneDataBackend" or not hasattr(backend, "_update_fabric")):
+        return False
+    found = False
+    for sensor in env.scene.sensors.values():
+        renderer = getattr(sensor, "_renderer", None)
+        if renderer is None:
+            continue
+        if (type(renderer).__module__ != "isaaclab_physx.renderers.isaac_rtx_renderer"
+                or type(renderer).__name__ != "IsaacRtxRenderer"):
+            return False
+        found = True
+    if found:
+        sim.set_setting("/physics/fabricUpdateTransformations", False)
+    return found
+
+
 def prepare(env):
     """Run at explicit reset, never inside the policy loop or an automatic reset."""
     if getattr(env, "num_envs", 0) != 1:
         return
+    if os.getenv("EHSBENCH_ON_DEMAND_FABRIC", "1") == "1" and getattr(env, "has_rtx_sensors", False):
+        try:
+            env._ehsbench_on_demand = _camera_refresh_on_demand(env)
+        except (AttributeError, RuntimeError) as exc:
+            warnings.warn(f"Leaving continuous Fabric settings unchanged: {exc}", stacklevel=2)
     if os.getenv("EHSBENCH_WARP_COMMANDS", "1") == "1" and str(getattr(env, "device", "")).startswith("cuda"):
         from .commands import prepare_commands
 
