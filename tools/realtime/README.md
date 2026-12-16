@@ -105,6 +105,17 @@ The first command runs the stock simulator in a fresh process. New traces includ
 
 The same comparison works with the default moving-arm commands. Pass the same `--task` and `--seed` on both sides. For example, use `--seed 3 --steps 120` on the baseline and `--seed 3` on the replay. The saved action count determines replay length.
 
+### Recheck planner decisions offline
+
+Use the `open_tube.npz` demo commands saved in the [VR benchmark](#test-without-a-headset). While you still have a GPU slot, run the commands through the stock simulator and save its observations. You can reuse the trace for subsequent CPU checks.
+
+```bash
+tools/realtime/docker.sh --baseline --commands .cache/open_tube.npz --trace-forces --save .cache/open-stock.npz
+tools/realtime/vr-docker.sh --check-policy .cache/open-stock.npz
+```
+
+Only the first command runs Isaac Sim. The second uses the Arena Python environment and MrRobo in a CPU-only container. It reconstructs each observation from the measured state before the command and the previous gripper targets. The planner must reproduce all 14 targets exactly on every call. Its report includes CPU time for initial planning, decisions and the slowest call. Set `EHSBENCH_NATIVE_IK=0` to check the Python solver. Multiple full demo traces can be passed together. Scripted lift commands, headset input and the command-only recording do not contain the stock observations required here.
+
 ### Drive a registered Isaac Lab robot
 
 The Lab harness runs one manager-based environment with a flat continuous action space on the Isaac Sim PhysX backend. It applies a repeatable command to every channel for 180 control ticks. Each substep captures the robot, rigid objects, joint wrenches and any contact sensors already in the scene. Each tick also checks the reward, termination and timeout, including automatic resets. Use the same task, seed and step count for both processes. The headline factor includes the first tick, including lazy GPU initialization. The report also shows the rate after that tick and the number of automatic resets during tracing. This tests simulation equivalence and throughput. It does not score a trained policy.

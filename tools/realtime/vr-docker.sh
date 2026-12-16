@@ -11,7 +11,8 @@ cache="${EHSBENCH_HOST_CACHE:-$root/.cache}"
 # Keep the empty mount point in a fresh checkout even with an external cache.
 mkdir -p "$root/.cache" "$cache"
 cache="$(realpath "$cache")"
-if [[ ! -f "$vrlb/vr_leader_bench/vr/stage.py" || ! -f "$mrrobo/mrrobo/embodiments/ehsbench_oracle.py" ]]; then
+if [[ ! -f "$mrrobo/mrrobo/embodiments/ehsbench_oracle.py" ]] ||
+   [[ ${1:-} != --check-policy && ! -f "$vrlb/vr_leader_bench/vr/stage.py" ]]; then
     echo "Set VRLB and MRROBO to the spectator-enabled vr-leader-bench and MrRobo checkouts." >&2
     exit 2
 fi
@@ -24,6 +25,15 @@ if [[ ! -e "$cache/vr-python/.ready" ]]; then
             touch /cache/vr-python/.ready'
 fi
 if [[ ${1:-} == --prepare ]]; then exit 0; fi
+if [[ ${1:-} == --check-policy ]]; then
+    shift
+    exec docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+        -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache:ro" -v "$mrrobo:/opt/mrrobo:ro" \
+        -w /work/ehsbench -e PYTHONPATH=/work/ehsbench:/opt/mrrobo:/work/ehsbench/.cache/vr-python \
+        -e EHSBENCH_REALTIME=/work/ehsbench/.cache/realtime -e EHSBENCH_NATIVE_IK -e PYTHONDONTWRITEBYTECODE=1 \
+        -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e OMP_NUM_THREADS=1 --entrypoint python "$image" \
+        -m ehsbench.arena.check_policy "$@"
+fi
 if [[ ${OMNI_KIT_ACCEPT_EULA:-} != YES ]]; then
     echo "Set OMNI_KIT_ACCEPT_EULA=YES if you accept the NVIDIA Omniverse Kit EULA." >&2
     exit 2
