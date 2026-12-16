@@ -97,6 +97,35 @@ def display_device(selected):
     return f" (active EGL {index}{', ' + location if location else ''})"
 
 
+def verify_pair(cuda_uuid, physics_pci, camera_pci):
+    """Preflight only. Verify the CUDA card and a real off-screen GL context.
+
+    Resolve both addresses independently. CUDA device zero can be a masked
+    ordinal and the EGL list can include unrelated adapters.
+    """
+    by_id = _pci_addresses()
+    device = "gpu-" + str(cuda_uuid).lower().removeprefix("gpu-")
+    actual = by_id.get(device)
+    if actual != physics_pci.lower():
+        raise RuntimeError(f"CUDA device 0 at {actual or 'unknown'}, expected {physics_pci}")
+    if camera_pci.lower() not in by_id.values():
+        raise RuntimeError(f"No NVIDIA GPU at {camera_pci}. Available PCI addresses: {sorted(by_id.values())}")
+    os.environ.update(PYOPENGL_PLATFORM="egl", MUJOCO_GL="egl", EHSBENCH_RENDER_GPU=camera_pci)
+    configure()
+    from mujoco.egl import GLContext
+
+    context = GLContext(16, 16)
+    try:
+        context.make_current()
+        index = _current_index()
+        address = next((pci for i, _, pci in devices() if i == index), "")
+        if address != camera_pci.lower():
+            raise RuntimeError(f"Current EGL display at {address or 'unknown'}, expected {camera_pci}")
+        return f"Verified CUDA device 0 at {actual} and active EGL {index} at {address}"
+    finally:
+        context.free()
+
+
 if __name__ == "__main__":
     for i, name, pci in devices():
         print(f"EGL {i}  {pci}  {name}")

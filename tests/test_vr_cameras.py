@@ -172,6 +172,35 @@ def test_egl_verifies_the_active_display_on_identical_cards(monkeypatch):
     assert "unverified" in egl.display_device(requested)
 
 
+def test_vr_preflight_checks_masked_cuda_and_the_actual_egl_context(monkeypatch):
+    import sys
+    from ehsbench import egl_devices as egl
+
+    first, second = "0000:41:00.0", "0000:82:00.0"
+    monkeypatch.setattr(egl, "os", SimpleNamespace(environ={}))
+    monkeypatch.setattr(egl, "_pci_addresses", lambda: {"gpu-a": first, "gpu-b": second})
+    monkeypatch.setattr(egl, "devices", lambda: [(2, "GPU-A", first), (0, "GPU-B", second)])
+    calls = []
+
+    def context(width, height):
+        assert egl.os.environ["MUJOCO_EGL_DEVICE_ID"] == "0"
+        return SimpleNamespace(make_current=lambda: calls.append("current"), free=lambda: calls.append("free"))
+
+    monkeypatch.setitem(sys.modules, "mujoco.egl", SimpleNamespace(GLContext=context))
+    with pytest.raises(RuntimeError, match="CUDA device 0"):
+        egl.verify_pair("GPU-B", first, second)
+    with pytest.raises(RuntimeError, match="No NVIDIA GPU"):
+        egl.verify_pair("GPU-A", first, "0000:04:00.0")
+    assert not calls
+    monkeypatch.setattr(egl, "_current_index", lambda: 0)
+    assert second in egl.verify_pair("A", first, second)
+    for actual in (2, None):
+        monkeypatch.setattr(egl, "_current_index", lambda: actual)
+        with pytest.raises(RuntimeError, match="Current EGL display"):
+            egl.verify_pair("GPU-A", first, second)
+    assert calls == ["current", "free"] * 3
+
+
 @pytest.mark.parametrize("realtime, batch_capable", [(False, True), (True, True), (True, False)])
 def test_native_snapshots_survive_sensor_reuse(realtime, batch_capable):
     torch = pytest.importorskip("torch")

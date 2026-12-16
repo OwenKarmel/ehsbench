@@ -29,6 +29,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, default=Path(".cache/realtime"))
     parser.add_argument("--isaac", type=Path, default=Path("/isaac-sim"))
+    parser.add_argument("--vr-gpus", nargs=2, metavar=("PHYSICS_PCI", "CAMERA_PCI"),
+                        help="Verify the full PCI addresses of CUDA device zero and the selected EGL camera.")
     args = parser.parse_args()
     directory = args.directory.resolve()
     mode = os.environ.get("EHSBENCH_PHYSX", "accelerated")
@@ -50,6 +52,9 @@ def main() -> None:
     props = torch.cuda.get_device_properties(0)
     print(f"CUDA device 0 is {props.name} (sm_{props.major}{props.minor}) at "
           f"{props.pci_domain_id:04x}:{props.pci_bus_id:02x}:{props.pci_device_id:02x}")
+    if args.vr_gpus:
+        from ehsbench.egl_devices import verify_pair
+        print(verify_pair(props.uuid, *args.vr_gpus), flush=True)
     if mode == "stock":
         print("Using stock PhysX with Lab controls. The GPU kernel adapter is disabled.")
         return

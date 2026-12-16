@@ -90,11 +90,15 @@ The two-card launch example assumes the GPU list and the driver's device mapping
 ```bash
 export EHSBENCH_HOST_CACHE="/data/$USER/ehsbench-cache"
 export CUDA_VISIBLE_DEVICES=0
-tools/realtime/docker.sh --preflight
+export EHSBENCH_RENDER_GPU=0000:82:00.0
 tools/realtime/docker.sh --render-devices
-tools/realtime/vr-docker.sh --check lift --renderer stage --render-device 0000:82:00.0
+tools/realtime/docker.sh --preflight --vr-gpus 0000:41:00.0 "$EHSBENCH_RENDER_GPU"
+tools/realtime/vr-docker.sh --check lift --renderer stage --p95-video-ms 70
 ```
 
+The optional `--vr-gpus` check uses the UUID of the CUDA device that ran the preflight operation,
+then opens an off-screen EGL context. It fails if either active device cannot be verified at its
+expected PCI address. To check a single GPU, use that card's PCI address for both arguments.
 Check for the physics address `0000:41:00` in preflight and `active EGL` with `0000:82:00.0` in the
 camera worker's startup message and the `viewer` field. The latter uses the device attached to the
 current display. A mismatched index raises an error. If this driver cannot identify the active display,
