@@ -307,11 +307,12 @@ def main(check_mode, camera_hz=30.):
             sticks = browser_report.pop("closures")
             check(sticks, "Missing virtual right-stick onset")
             wrist = [e for e in browser_draws if e["panel"] == 2 and e["confirmed"] >= sticks[0]]
+            origin = browser_report["hostTimeOriginMs"]
             if check_mode == "latency":
                 check(len(sticks) == gesture.count, "The virtual right stick missed a pulse")
-                timing["grip_trials"] = grip_trials(sticks, wrist, commands, positions)
+                timing["grip_trials"] = grip_trials(sticks, wrist, commands, positions, time_origin_ms=origin)
             else:
-                timing["grip_response"] = grip_response(sticks[0], wrist, commands, positions)
+                timing["grip_response"] = grip_response(sticks[0], wrist, commands, positions, time_origin_ms=origin)
         input_hz = browser_report["sentInputHz"]
         timing["inputs"] = dict(samples=browser_report["inputs"], p95_ms=browser_report["p95InputGapMs"],
                                 jitter_ms=browser_report["inputJitterMs"])

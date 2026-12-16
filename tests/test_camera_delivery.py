@@ -315,6 +315,11 @@ def test_multiple_grip_trials_use_separate_baselines_and_clock_offsets():
     assert [r["sequence"] for r in trials["events"]] == [0, 1]
     assert [trials["intervals"][k]["median"] for k in
             ("command_ms", "movement_ms", "capture_ms", "draw_ms", "confirmed_ms")] == [10, 57, 63, 84, 98]
+    # A shared-host time origin keeps all stages independent of a slow
+    # return packet. A 5 ms error in the second probe must be observable.
+    second = grip_trials([100, 1250], frames, commands, positions, time_origin_ms=900)["events"][1]
+    assert [second[k] for k in ("onset_ms", "command_ms", "movement_ms", "capture_ms",
+                                "draw_ms", "confirmed_ms")] == [2150, 15, 62, 68, 84, 98]
     # Never use a later pulse to hide an unmeasured response.
     with pytest.raises(ValueError, match="Missing confirmed"):
         grip_trials([100, 1250], frames[1:], commands, positions)

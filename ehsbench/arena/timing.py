@@ -143,7 +143,7 @@ def active_camera_span(observed_s, end_ms, source):
     return (last - first) / 1000
 
 
-def grip_response(stick, frames, commands, positions):
+def grip_response(stick, frames, commands, positions, *, time_origin_ms=None):
     """Time one right-stick onset in the simulated lift, in milliseconds.
 
     Stick, draw and confirmation share the page's monotonic clock. Compare
@@ -153,7 +153,7 @@ def grip_response(stick, frames, commands, positions):
     """
     if stick is None or not frames:
         raise ValueError("Missing virtual right-stick or wrist image timing")
-    start = stick + frames[0]["clockOffset"]
+    start = stick + (time_origin_ms if time_origin_ms is not None else frames[0]["clockOffset"])
 
     def closure(rows):
         baseline = [gap for stamp, gap in rows if start - 300 <= stamp < start]
@@ -173,21 +173,22 @@ def grip_response(stick, frames, commands, positions):
                 draw_ms=view["drawn"] - stick, confirmed_ms=view["confirmed"] - stick)
 
 
-def grip_trials(sticks, frames, commands, positions):
+def grip_trials(sticks, frames, commands, positions, *, time_origin_ms=None):
     """Measure every virtual right-stick closure without matching a later pulse."""
     if not sticks or any(b - a < 800 for a, b in zip(sticks, sticks[1:])):
         raise ValueError("Expected separate gripper trials with a settled baseline")
     events = []
     for stick in sticks:
-        # Use the local clock probe for this onset. Require an actual
-        # command, measured motion and a confirmed view within this trial.
+        # The virtual headset shares the simulator host clock. With a
+        # remote trace use the clock estimate nearest this onset instead.
         views = [frame for frame in frames if stick <= frame["confirmed"] < stick + 500]
         if not views:
             raise ValueError("Missing confirmed wrist images during a gripper trial")
-        start = stick + views[0]["clockOffset"]
+        offset = time_origin_ms if time_origin_ms is not None else views[0]["clockOffset"]
+        start = stick + offset
         end = start + 500
         trial = grip_response(stick, views, [(t, q) for t, q in commands if t < end],
-                              [(t, q) for t, q in positions if t < end])
+                              [(t, q) for t, q in positions if t < end], time_origin_ms=offset)
         trial["onset_ms"] = start
         # A finger that is still reopening at onset would bias the next
         # response late. Report the spread over exactly the baseline used.
