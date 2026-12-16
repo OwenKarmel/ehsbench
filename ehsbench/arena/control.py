@@ -130,6 +130,13 @@ def prepare(env):
     """Run at explicit reset, never inside the policy loop or an automatic reset."""
     if getattr(env, "num_envs", 0) != 1:
         return
+    if os.getenv("EHSBENCH_WARP_COMMANDS", "1") == "1" and str(getattr(env, "device", "")).startswith("cuda"):
+        from .commands import prepare_commands
+
+        try:
+            prepare_commands(env.scene)
+        except (ImportError, AttributeError) as exc:
+            warnings.warn(f"Could not prepare all Lab command buffers: {exc}", stacklevel=2)
     if os.getenv("EHSBENCH_CONTROL_GRAPH", "1") == "1":
         for term in getattr(env.action_manager, "_terms", {}).values():
             if isinstance(term.apply_actions, PoseGraph) or not _can_capture(term):
@@ -150,3 +157,21 @@ def prepare(env):
         size = prefill(pool)
         if size:
             env._ehsbench_prefill = (size, time.perf_counter() - start)
+
+
+def pause_hidden_viewport():
+    """Headless Kit can still render the 1280 x 720 desktop view on every camera read."""
+    if os.getenv("EHSBENCH_DISABLE_VIEWPORT", "1") != "1" or os.getenv("LIVESTREAM", "0") != "0":
+        return
+    try:
+        import carb
+        from omni.kit.viewport.utility import get_active_viewport
+
+        settings = carb.settings.get_settings()
+        if settings.get("/app/window/enabled") or settings.get("/app/livestream/enabled"):
+            return
+        viewport = get_active_viewport()
+        if viewport is not None:
+            viewport.updates_enabled = False
+    except (ImportError, AttributeError, RuntimeError) as exc:
+        warnings.warn(f"Leaving the default Kit viewport active: {exc}", stacklevel=2)

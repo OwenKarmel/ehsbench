@@ -10,7 +10,7 @@ cache="$(realpath "$cache")"
 args=(--rm --shm-size=4g --no-healthcheck
     -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache"
     -w /work/ehsbench -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/work/ehsbench
-    -e EHSBENCH_PHYSX -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID
+    -e EHSBENCH_DISABLE_VIEWPORT -e EHSBENCH_PHYSX -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID
     -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}")
 if [[ ${1:-} == --build ]]; then
     shift

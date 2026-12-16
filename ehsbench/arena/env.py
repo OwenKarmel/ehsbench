@@ -78,6 +78,10 @@ class EHSBenchEnv:
                 kit_args.append("--/persistent/physics/numThreads=0")
             app = AppLauncher(headless=headless, enable_cameras=cameras, device=device,
                               kit_args=" ".join(kit_args)).app
+            if headless and cameras and os.environ.get("EHSBENCH_REALTIME"):
+                from .control import pause_hidden_viewport
+
+                pause_hidden_viewport()
         self.app = app
         import carb
 

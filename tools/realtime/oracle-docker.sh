@@ -39,6 +39,7 @@ dir="/opt/mrrobo/harbor/droid/$task"
 exec docker run --rm --init "${runtime_mounts[@]}" --gpus all --shm-size=4g --no-healthcheck \
     -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache" -v "$mrrobo:/opt/mrrobo:ro" \
     -w /work/ehsbench -e PYTHONPATH=/work/ehsbench:/opt/mrrobo:/work/ehsbench/.cache/oracle-python \
+    -e EHSBENCH_WARP_COMMANDS -e EHSBENCH_DISABLE_VIEWPORT \
     -e EHSBENCH_PREFILL_LAYOUTS -e EHSBENCH_CONTROL_GRAPH -e EHSBENCH_PHYSX -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID \
     -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" -e MRROBO_TASK_DIR="$dir" \
     -e MRROBO_LAYOUT_CACHE=/work/ehsbench/.cache/layouts -e ARENA_ROOT=/workspaces/isaaclab_arena \

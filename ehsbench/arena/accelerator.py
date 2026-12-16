@@ -116,7 +116,10 @@ def launch():
         from isaaclab.envs import ManagerBasedEnv
         from isaaclab.sim import SimulationContext
 
-        from ehsbench.arena.control import prepare
+        from ehsbench.arena.control import pause_hidden_viewport, prepare
+
+        if kwargs.get("headless") and kwargs.get("enable_cameras") and not kwargs.get("livestream"):
+            pause_hidden_viewport()
 
         reset = ManagerBasedEnv.reset
 
