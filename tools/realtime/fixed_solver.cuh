@@ -49,15 +49,15 @@ DEV bool treeLink(Inputs in, unsigned j, unsigned n) {
     }
     return true;
 }
-extern "C" __global__ void inspectTree(Inputs in, unsigned* plan) {
+extern "C" __global__ void inspectTree(Inputs in, unsigned* plan, TreeStorage* memory, unsigned propagations) {
     auto& a = *in.a;
     auto& d = *in.d;
     unsigned t = threadIdx.x;
-    if (d.numIslands != 1 || d.numSolverBodies > maxBodies || d.numBatches ||
+    if (d.numIslands != 1 || d.numSolverBodies > maxBodies || d.numBatches > maxPairs ||
         d.numArticBatches > FixedTree::maxPatches || a.nbArticulations != 1 ||
         !a.isExternalForcesEveryTgsIterationEnabled || a.mMaxLinksPerArticulation > treeSize || !d.numSlabs ||
         d.numSlabs > maxSlabs || a.nbSlabs != d.numSlabs || unsigned(in.loops) > maxParts ||
-        bool(in.loops) != bool(d.numArticBatches)) {
+        bool(in.loops) != bool(d.numArticBatches || d.numBatches)) {
         if (!t) *plan = 1;
         return;
     }
@@ -65,10 +65,11 @@ extern "C" __global__ void inspectTree(Inputs in, unsigned* plan) {
     unsigned first = island.mBodyStartIndex, count = island.mBodyCount, total = d.numSolverBodies;
     const auto& body = a.mArticulationBlocks[0];
     unsigned n = body.mNumLinks[0], dofs = body.mTotalDofs[0];
-    if (!first || first + count != total || !count || first >= total || island.mNumPartitions != in.loops ||
-        island.mNumPositionIterations < 3 || island.mNumVelocityIterations != 1 || island.mArticulationCount != 1 ||
-        island.mBatchStartIndex || island.mArtiBatchStartIndex || island.mStartPartitionIndex ||
-        island.mSelfArtiBatchCount || body.mTotalSelfConstraintCount || n < 2 || n > a.mMaxLinksPerArticulation ||
+    if (!first || first >= total || total - first != count || island.mNumPartitions != in.loops ||
+        island.mBatchCount != d.numBatches || island.mNumPositionIterations < 3 ||
+        island.mNumVelocityIterations != 1 || island.mArticulationCount != 1 || island.mBatchStartIndex ||
+        island.mArtiBatchStartIndex || island.mStartPartitionIndex || island.mSelfArtiBatchCount ||
+        body.mTotalSelfConstraintCount || n < 2 || n > a.mMaxLinksPerArticulation ||
         dofs > a.mMaxDofsPerArticulation || !(body.mFlags[0] & PxArticulationFlag::eFIX_BASE) ||
         body.mStateDirty[0] || body.mNumFixedTendons[0] || body.mNumSpatialTendons[0] ||
         body.mNumMimicJoints[0] > treeSize) {
@@ -76,11 +77,11 @@ extern "C" __global__ void inspectTree(Inputs in, unsigned* plan) {
         return;
     }
     __shared__ unsigned bad, statics, active, onTable;
-    __shared__ unsigned predecessor[FixedTree::maxPatches], outputSlots[maxBodies * maxSlabs];
+    __shared__ unsigned predecessor[maxRows], outputSlots[maxBodies * maxSlabs];
     __shared__ unsigned seen[maxParts];
     if (!t) bad = statics = active = onTable = 0;
     if (t < maxParts) seen[t] = 0;
-    if (t < FixedTree::maxPatches) predecessor[t] = 0;
+    for (unsigned k = t; k < maxRows; k += blockDim.x) predecessor[k] = 0;
     for (unsigned k = t; k < maxBodies * maxSlabs; k += blockDim.x) outputSlots[k] = 0;
     __syncthreads();
     auto& w = in.s->iterativeData;
@@ -117,17 +118,107 @@ extern "C" __global__ void inspectTree(Inputs in, unsigned* plan) {
             if (!supportedPatch(w, b, __popc(b.mask & ((1u << id) - 1)))) atomicOr(&bad, 64u);
         }
     }
-    unsigned batches = d.numArticBatches, ns = d.numSlabs;
+    // There is one rigid endpoint per arm patch and two per rigid pair.
+    // Each chain starts in the solver body reference table, may traverse
+    // several partitions and terminates in exactly one averaging slot.
+    unsigned na = d.numArticBatches, nr = d.numBatches, ns = d.numSlabs;
+    __shared__ unsigned offsets[maxPairs + 1], numPairs, armParts;
+    if (!t) {
+        unsigned totalPairs = 0;
+        offsets[0] = 0;
+        for (unsigned k = 0; k < nr; ++k) {
+            unsigned width = w.blockConstraintBatch[k].mDescStride;
+            if (!width || width > 32) {
+                totalPairs = maxPairs + 1;
+                break;
+            }
+            totalPairs += width;
+            offsets[k + 1] = totalPairs;
+        }
+        numPairs = totalPairs;
+        memory->numPairs = totalPairs;
+        armParts = 0;
+    }
+    __syncthreads();
+    if (numPairs > maxPairs || 2 * numPairs + na > maxRows) {
+        if (!t) *plan = bad | 128u;
+        return;
+    }
     if (t < in.loops) {
-        unsigned end = d.artiConstraintsPerPartition[t], begin = t ? d.artiConstraintsPerPartition[t - 1] : 0;
-        unsigned hold = a.mImpulseHoldingLink[t];
-        auto bits = a.mPathToRootsPerPartition[t].bitField[0];
-        if (end <= begin || end - begin > ns || end > batches || (t + 1 == in.loops && end != batches) ||
-            !(a.mPartitionAverageScale[t] > 0.f) || (t && (hold >= n || bits >> n)))
+        unsigned begin = t && nr ? d.constraintsPerPartition[t - 1] : 0;
+        unsigned end = nr ? d.constraintsPerPartition[t] : 0;
+        if (end < begin || end > nr || (t + 1 == in.loops && end != nr))
+            atomicOr(&bad, 128u);
+        else
+            memory->pairEnd[t] = offsets[end];
+        unsigned lo = t && na ? d.artiConstraintsPerPartition[t - 1] : 0;
+        unsigned hi = na ? d.artiConstraintsPerPartition[t] : 0;
+        if (hi < lo || hi - lo > ns || hi > na || (t + 1 == in.loops && hi != na)) atomicOr(&bad, 128u);
+        if (hi > lo) {
+            atomicMax(&armParts, t + 1);
+            unsigned hold = a.mImpulseHoldingLink[t];
+            auto bits = a.mPathToRootsPerPartition[t].bitField[0];
+            if (!(a.mPartitionAverageScale[t] > 0.f) || (t && (hold >= n || bits >> n))) atomicOr(&bad, 128u);
+        } else if (hi != na)
             atomicOr(&bad, 128u);
     }
-    if (t < batches) {
+    __syncthreads();
+    if (!t) memory->armParts = armParts;
+    if (propagations != (in.loops ? max(1u, armParts) : 0u)) {
+        if (!t) *plan = 65536u;
+        return;
+    }
+    // Decode a PhysX velocity address (three float4 rows, 32 lanes).
+    // Every edge must advance to a later partition of the same body.
+    // An initial reference has no preceding partition.
+    auto send = [&](unsigned slot, unsigned r, unsigned p) -> unsigned {
+        unsigned stride = (nr + na) * 192;
+        if (slot >= stride) {
+            unsigned out = slot - stride;
+            unsigned index = (out / 96) * 32 + out % 32;
+            if (p == ~0u || out % 96 >= 32 || index / ns != r - first || atomicAdd(outputSlots + index, 1u))
+                atomicOr(&bad, 2048u);
+            return maxRows + index % ns;
+        }
+        unsigned ix = slot / 192;
+        unsigned side = (slot % 192) / 96, lane = slot % 96;
+        auto& b = w.blockConstraintBatch[ix];
+        if (lane >= b.mDescStride || lane >= 32 ||
+            (side ? b.bodyBNodeIndex[lane] : b.bodyANodeIndex[lane]).isArticulation() ||
+            (side ? b.bodyBIndex[lane] : b.bodyAIndex[lane]) != r ||
+            (p != ~0u && ix < (ix < nr ? d.constraintsPerPartition[p] : nr + d.artiConstraintsPerPartition[p]))) {
+            atomicOr(&bad, 1024u);
+            return 0;
+        }
+        unsigned dest = ix < nr ? na + 2 * (offsets[ix] + lane) + side : ix - nr;
+        if (dest >= na + 2 * numPairs || atomicAdd(predecessor + dest, 1u)) atomicOr(&bad, 4096u);
+        return dest;
+    };
+    if (t < nr) {
         auto& b = w.blockConstraintBatch[t];
+        unsigned p = 0;
+        while (p < in.loops && t >= d.constraintsPerPartition[p]) ++p;
+        for (unsigned lane = 0; lane < b.mDescStride; ++lane) {
+            unsigned x = b.bodyAIndex[lane], y = b.bodyBIndex[lane], slab = b.slabId[lane];
+            if (p == in.loops || x < first || x >= total || y < first || y >= total || x == y || slab >= ns ||
+                b.bodyANodeIndex[lane].isArticulation() || b.bodyBNodeIndex[lane].isArticulation() ||
+                !supportedPatch(w, b, lane)) {
+                atomicOr(&bad, 256u);
+                continue;
+            }
+            atomicOr(&active, (1u << x) | (1u << y));
+            auto& row = memory->rows[offsets[t] + lane];
+            row.left = x;
+            row.right = y;
+            row.slab = slab;
+            row.slot = lane;
+            row.batch = t;
+            row.destA = send(b.remappedBodyAIndex[lane], x, p);
+            row.destB = send(b.remappedBodyBIndex[lane], y, p);
+        }
+    }
+    if (t < na) {
+        auto& b = w.blockConstraintBatch[nr + t];
         unsigned p = 0;
         while (p < in.loops && t >= d.artiConstraintsPerPartition[p]) ++p;
         bool front = b.bodyANodeIndex[0].isArticulation();
@@ -141,62 +232,44 @@ extern "C" __global__ void inspectTree(Inputs in, unsigned* plan) {
         } else {
             atomicOr(&active, 1u << r);
             auto mask = a.slabDirtyMasks[p * ns + slab];
-            unsigned src = t * 192 + (front ? 0 : 96);
+            unsigned src = (nr + t) * 192 + (front ? 0 : 96);
             if ((atomicOr(&seen[p], 1u << slab) & (1u << slab)) ||
                 !((mask.x == link && mask.y == src && mask.z == ~0u) ||
                   (mask.z == link && mask.w == src && mask.x == ~0u)))
                 atomicOr(&bad, 512u);
             unsigned slot = front ? b.remappedBodyBIndex[0] : b.remappedBodyAIndex[0];
-            if (slot < batches * 192) {
-                unsigned dest = slot / 192;
-                auto& next = w.blockConstraintBatch[dest];
-                bool left = next.bodyANodeIndex[0].isArticulation();
-                if (dest < d.artiConstraintsPerPartition[p] || slot % 192 != (left ? 96 : 0) ||
-                    (left ? next.bodyBIndex[0] : next.bodyAIndex[0]) != r || atomicAdd(predecessor + dest, 1u))
-                    atomicOr(&bad, 1024u);
-            } else {
-                unsigned out = slot - batches * 192;
-                unsigned index = (out / 96) * 32 + out % 32;
-                if (out % 96 >= 32 || index / ns != r - first || atomicAdd(outputSlots + index, 1u))
-                    atomicOr(&bad, 2048u);
-            }
+            memory->dest[t] = send(slot, r, p);
         }
     }
     __syncthreads();
-    // Verify every chain of remapped velocity slots starts at one
-    // body reference and ends at one output for the same rigid body.
-    for (unsigned i = t; batches && i < count * ns; i += blockDim.x) {
+    for (unsigned i = t; (na + nr) && i < count * ns; i += blockDim.x) {
         unsigned ref = d.solverBodyReferences[i].mRemappedBodyIndex;
         if (outputSlots[i] != (ref != ~0u)) atomicOr(&bad, 16384u);
-        if (ref != ~0u) {
-            unsigned ix = ref / 192;
-            if (ix >= batches)
-                atomicOr(&bad, 4096u);
-            else {
-                auto& b = w.blockConstraintBatch[ix];
-                bool left = b.bodyANodeIndex[0].isArticulation();
-                if (ref % 192 != (left ? 96 : 0) || (left ? b.bodyBIndex[0] : b.bodyAIndex[0]) != first + i / ns ||
-                    atomicAdd(predecessor + ix, 1u))
-                    atomicOr(&bad, 4096u);
-            }
-        }
+        if (ref != ~0u) send(ref, first + i / ns, ~0u);
     }
     __syncthreads();
-    if (t < batches && predecessor[t] != 1) atomicOr(&bad, 8192u);
+    for (unsigned i = t; i < na + 2 * numPairs; i += blockDim.x)
+        if (predecessor[i] != 1) atomicOr(&bad, 8192u);
     __syncthreads();
     if (!t) {
         *plan = bad | (statics > FixedTree::maxStatic ? 32768u : 0u);
         plan[3] = island.mNumPositionIterations - 2;
         plan[1] = total;
-        plan[2] = active & onTable ? ~0u : active;
+        // Inline short chains of static contacts on moving objects. Longer
+        // chains go through the ordered solveWalls pass each iteration.
+        unsigned local = 0;
+        for (unsigned field = active & onTable; field; field &= field - 1)
+            local += d.mRigidStaticContactCounts[__ffs(field) - 1 - first];
+        plan[2] = local > Branch::localSize ? ~0u : active;
     }
 }
 
-extern "C" __global__ void solveTree(Inputs in, float elapsed, unsigned active, unsigned repeats, Grasp* extra) {
+extern "C" __global__ void solveTree(Inputs in, float elapsed, unsigned active, unsigned repeats,
+                                     TreeStorage* memory) {
     extern __shared__ __align__(16) char fixedScratch[];
-    // Independently supported objects can solve their static patches in
-    // parallel with the articulation. A body touched by both an articulation
-    // and a static constraint instead uses the ordered second launch.
+    // Each other block handles one independent body. When the contact
+    // graph has more static rows than fit here the host launches only
+    // block zero, then launches solveWalls for every rigid body.
     if (blockIdx.x) {
         unsigned id = blockIdx.x;
         if (id >= in.d->islandContextPool[0].mBodyStartIndex && !(active & (1u << id))) {
@@ -205,13 +278,21 @@ extern "C" __global__ void solveTree(Inputs in, float elapsed, unsigned active, 
         }
         return;
     }
-    if (threadIdx.x >= 32) return;
     auto& m = *reinterpret_cast<Branch*>(fixedScratch);
+    if (threadIdx.x >= 32) {
+        if (in.d->numBatches) m.pairSolve(in, threadIdx.x - 32, memory, elapsed, repeats);
+        return;
+    }
     unsigned j = threadIdx.x;
     float dt = in.s->stepDt;
-    if (!j) m.extra = extra;
+    if (!j) {
+        m.memory = memory;
+        m.numPairs = memory->numPairs;
+        m.armParts = memory->armParts;
+    }
     m.load(*in.a, dt);
     m.loadContacts(in);
+    if (active && active != ~0u) m.loadLocal(in, j, active);
     if (!j) m.gravity(in);
     __syncwarp();
     for (unsigned k = 0; k < repeats; ++k) {
@@ -233,7 +314,7 @@ extern "C" __global__ void solveTree(Inputs in, float elapsed, unsigned active, 
     // intermediate iteration reads link poses. PhysX rebuilds those from
     // the final joint positions in its original last position iteration.
     m.store(*in.a);
-    if (!j && in.loops > 1) in.a->mArticulationBlocks[0].mLinkWithDeferredImpulse[0] = m.hold[in.loops - 1];
+    if (!j && m.armParts > 1) in.a->mArticulationBlocks[0].mLinkWithDeferredImpulse[0] = m.hold[m.armParts - 1];
     if (j < m.n) {
         auto& w = in.s->iterativeData;
         for (unsigned k = 0; k < m.contacts[j]; ++k) {

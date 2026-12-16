@@ -2,24 +2,144 @@
 // The solver carries split impulses through the closest shared ancestor
 // between adjacent partitions. The last partition propagates to the root.
 constexpr unsigned maxParts = 16, maxSlabs = 32, maxBodies = 32;
+// Warp zero advances the tree. The remaining six warps keep one rigid
+// contact patch per lane, in registers across all position iterations.
+constexpr unsigned maxPairs = 192;
+constexpr unsigned maxRows = 512;
+struct PairLane {
+    unsigned char left, right, slab, slot;
+    unsigned short batch, destA, destB;
+};
+struct TreeStorage {
+    Grasp extra[FixedTree::maxPatches];
+    PairLane rows[maxPairs];
+    unsigned short dest[FixedTree::maxPatches];
+    unsigned pairEnd[maxParts];
+    unsigned numPairs, armParts;
+};
+static_assert(sizeof(TreeStorage) <= (512u << 10));
+
 struct Branch : FixedTree {
     // Static and moving contacts grow into opposite ends of shared memory.
     // Larger manifolds retain the remaining rows in a separate device buffer.
-    Grasp* extra;
-    DEV Grasp& moving(unsigned i) { return i + staticCount < cached ? patch[cached - 1 - i] : extra[i]; }
+    TreeStorage* memory;
+    DEV Grasp& moving(unsigned i) { return i + staticCount < cached ? patch[cached - 1 - i] : memory->extra[i]; }
     State body[maxBodies];
     unsigned mask[maxBodies + 1];
     unsigned end[maxParts], hold[maxParts], bits[maxParts];
-    unsigned parentLink[maxPatches], object[maxPatches], slab[maxPatches], next[maxPatches];
+    unsigned char parentLink[maxPatches], object[maxPatches], slab[maxPatches];
+    unsigned short next[maxPatches];
     bool left[maxPatches];
-    Velocity carried[maxPatches];
-    unsigned outputSlot[maxBodies][maxSlabs];
+    Velocity carried[maxRows];
+    unsigned short outputSlot[maxBodies][maxSlabs];
+    static constexpr unsigned localSize = 8;
+    Rigid local[localSize];
+    unsigned firstLocal[maxBodies];
+    unsigned numPairs, armParts;
+    // At most one slab of local static patches per body, in SDK order.
+    DEV void loadLocal(Inputs in, unsigned j, unsigned active) {
+        unsigned first = in.d->islandContextPool[0].mBodyStartIndex;
+        unsigned count = 0;
+        if (j >= first && j < in.d->numSolverBodies && (active & (1u << j)))
+            count = in.d->mRigidStaticContactCounts[j - first];
+        unsigned prefix = count;
+        for (unsigned delta = 1; delta < 32; delta *= 2) {
+            unsigned inc = __shfl_up_sync(FULL_MASK, prefix, delta);
+            if (j >= delta) prefix += inc;
+        }
+        firstLocal[j] = prefix - count;
+        if (count) {
+            auto& w = in.s->iterativeData;
+            unsigned base = in.d->mRigidStaticContactStartIndices[j - first];
+            for (unsigned i = 0; i < count; ++i) {
+                auto& b = w.blockConstraintBatch[base + i];
+                local[firstLocal[j] + i].load(w, b, __popc(b.mask & ((1u << (j - first)) - 1)));
+            }
+        }
+        __syncwarp();
+    }
+    DEV void applyLocal(Inputs in, unsigned id, float elapsed, bool save) {
+        unsigned r = id - in.d->islandContextPool[0].mBodyStartIndex;
+        unsigned count = in.d->mRigidStaticContactCounts[r];
+        auto& w = in.s->iterativeData;
+        if (count) {
+            State other{{Vec(0.f), Vec(0.f)}, Vec(0.f), Vec(0.f)};
+            unsigned start = in.d->mRigidStaticContactStartIndices[r];
+            for (unsigned i = 0; i < count; ++i) {
+                auto& p = local[firstLocal[id] + i];
+                p.step(body[id], other, 1.f, 1.f, elapsed);
+                if (save) {
+                    auto& b = w.blockConstraintBatch[start + i];
+                    p.flush(w, b, __popc(b.mask & ((1u << r) - 1)));
+                }
+            }
+        }
+    }
+
+    // IDs below maxRows refer to a later input. Higher IDs indicate a
+    // final output, stored at this endpoint until the average is taken.
+    DEV void forward(unsigned r, unsigned id, unsigned dest, Velocity v) {
+        if (dest < maxRows)
+            carried[dest] = v;
+        else {
+            outputSlot[r][dest - maxRows] = id;
+            carried[id] = v;
+        }
+    }
+
+    // All 224 threads arrive after publishing base states and clearing
+    // masks, again after marking active slabs, and after every partition.
+    // Warp zero and the pair warps execute different instruction streams.
+    DEV void meet() {
+        static_assert(maxPairs + 32 == 224);
+        asm volatile("bar.sync 2, 224;" ::: "memory");
+    }
+    __device__ __noinline__ void pairSolve(Inputs in, unsigned j, TreeStorage* plan, float elapsed,
+                                           unsigned repeats) {
+        auto& w = in.s->iterativeData;
+        bool live = j < plan->numPairs;
+        PairLane row{};
+        Rigid patch;
+        unsigned p = 0;
+        if (live) {
+            row = plan->rows[j];
+            patch.load(w, w.blockConstraintBatch[row.batch], row.slot);
+            while (j >= plan->pairEnd[p]) ++p;
+        }
+        unsigned id = in.d->numArticBatches + 2 * j, a = row.left, b = row.right;
+        for (unsigned z = 0; z < repeats; ++z) {
+            meet();
+            if (live) {
+                if (patch.active(body[a], body[b], elapsed)) {
+                    atomicOr(mask + a, 1u << row.slab);
+                    atomicOr(mask + b, 1u << row.slab);
+                }
+                carried[id] = body[a];
+                carried[id + 1] = body[b];
+            }
+            meet();
+            for (unsigned k = 0; k < in.loops; ++k) {
+                if (live && p == k) {
+                    State va{carried[id], body[a].x, body[a].r};
+                    State vb{carried[id + 1], body[b].x, body[b].r};
+                    float ra = max(1, __popc(mask[a])), rb = max(1, __popc(mask[b]));
+                    patch.step(va, vb, ra, rb, elapsed);
+                    forward(a, id, row.destA, va);
+                    forward(b, id + 1, row.destB, vb);
+                }
+                meet();
+            }
+            elapsed += in.s->stepDt;
+        }
+        if (live) patch.flush(w, w.blockConstraintBatch[row.batch], row.slot);
+    }
     V impulses[maxSlabs], base;
     unsigned affected[maxSlabs];
     DEV void markActive(Inputs in, unsigned j, unsigned batches, unsigned affectedBodies, bool load) {
         if (j < n) l[j].imp = V::Zero();
         auto& w = in.s->iterativeData;
-        if (load && j < in.loops) {
+
+        if (load && j < armParts) {
             end[j] = in.d->artiConstraintsPerPartition[j];
             hold[j] = in.a->mImpulseHoldingLink[j];
             bits[j] = unsigned(in.a->mPathToRootsPerPartition[j].bitField[0]);
@@ -35,11 +155,11 @@ struct Branch : FixedTree {
         mask[j] = 0;
         if (!j) mask[maxBodies] = 0;
         __syncwarp();
-        unsigned stride = batches * 192;
+        if (numPairs) meet();
         for (unsigned i = j; i < batches; i += 32) {
             auto& t = moving(i);
             if (load) {
-                auto& b = w.blockConstraintBatch[i];
+                auto& b = w.blockConstraintBatch[in.d->numBatches + i];
                 bool a = b.bodyANodeIndex[0].isArticulation();
                 unsigned r = a ? b.bodyBIndex[0] : b.bodyAIndex[0];
                 unsigned l = (a ? b.bodyANodeIndex[0] : b.bodyBNodeIndex[0]).articulationLinkId();
@@ -47,9 +167,7 @@ struct Branch : FixedTree {
                 parentLink[i] = l;
                 object[i] = r;
                 slab[i] = b.slabId[0];
-                unsigned slot = a ? b.remappedBodyBIndex[0] : b.remappedBodyAIndex[0];
-                unsigned out = slot - stride;
-                next[i] = slot < stride ? slot / 192 : maxPatches + ((out / 96) * 32 + out % 32) % in.d->numSlabs;
+                next[i] = memory->dest[i];
                 t.load(w, b, 0);
             }
             unsigned l = parentLink[i], r = object[i];
@@ -63,7 +181,7 @@ struct Branch : FixedTree {
             } else
                 // The SDK marks active slabs immediately after preparing
                 // partition zero. Later slots still hold the last iteration.
-                x.read(w.solverBodyVelPool + i * 192 + (a ? 0 : 96), 32);
+                x.read(w.solverBodyVelPool + (in.d->numBatches + i) * 192 + (a ? 0 : 96), 32);
             auto& z = body[r];
             V av(x.w, x.v), ad(x.r, x.x), rv(z.w, z.v), rd(z.r, z.x);
             if (t.active(a ? av : rv, a ? rv : av, a ? ad : rd, a ? rd : ad, elapsed_)) {
@@ -125,7 +243,7 @@ struct Branch : FixedTree {
                 x.w = av.top;
                 x.x = ad.bottom;
                 x.r = ad.top;
-                x.write(in.s->iterativeData.solverBodyVelPool + i * 192 + (a ? 0 : 96), 32);
+                x.write(in.s->iterativeData.solverBodyVelPool + (in.d->numBatches + i) * 192 + (a ? 0 : 96), 32);
             }
             V x = a ? av : rv, y = a ? rv : av, ia = V::Zero(), ib = V::Zero();
             unsigned rc = max(1, __popc(mask[r]));
@@ -137,20 +255,16 @@ struct Branch : FixedTree {
             V v = a ? y : x;
             unsigned dest = next[i];
             Velocity z{v.bottom, v.top};
-            if (dest < maxPatches)
-                carried[dest] = z;
-            else {
-                outputSlot[r][dest - maxPatches] = i;
-                carried[i] = z;
-            }
-            if (save) t.flush(in.s->iterativeData, in.s->iterativeData.blockConstraintBatch[i], 0);
+            forward(r, i, dest, z);
+            if (save)
+                t.flush(in.s->iterativeData, in.s->iterativeData.blockConstraintBatch[in.d->numBatches + i], 0);
         }
         __syncwarp();
         if (!j) {
             float scale = 1.f / float(ac);
             for (unsigned s = 0; s < slabs; ++s)
                 if (affected[s] != ~0u) l[affected[s]].imp += impulses[s] * scale;
-            if (p + 1 < in.loops) {
+            if (p + 1 < armParts) {
                 unsigned next = p + 1, common = hold[next];
                 unsigned field = bits[next];
                 while (field) {
@@ -184,7 +298,11 @@ struct Branch : FixedTree {
         __syncwarp();
         unsigned ns = in.d->numSlabs;
         markActive(in, j, in.d->numArticBatches, affectedBodies, load);
-        for (unsigned p = 0; p < in.loops; ++p) partition(in, j, p, ns, save);
+        if (numPairs) meet();
+        for (unsigned p = 0; p < in.loops; ++p) {
+            if (p < armParts) partition(in, j, p, ns, save);
+            if (numPairs) meet();
+        }
         auto& island = in.d->islandContextPool[0];
         for (unsigned r = island.mBodyStartIndex; r < in.d->numSolverBodies; ++r) {
             if (!(affectedBodies & (1u << r))) continue;
@@ -198,6 +316,7 @@ struct Branch : FixedTree {
                 body[r] += z * scale;
                 auto& w = in.s->iterativeData;
                 if (affectedBodies != ~0u) {
+                    applyLocal(in, r, elapsed, save);
                     auto& tx = in.d->solverBodyTxIDataPool[r];
                     body[r].advance(tx, in.s->stepDt);
                     auto* refs = in.d->solverBodyReferences + (r - island.mBodyStartIndex) * ns;
@@ -212,4 +331,3 @@ struct Branch : FixedTree {
     }
 };
 static_assert(sizeof(Branch) <= 100352);
-static_assert(sizeof(Grasp) * FixedTree::maxPatches <= (512u << 10));

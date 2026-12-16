@@ -196,7 +196,8 @@ struct PartitionGraphs {
     float tick = 0, nextTime = 0;
     bool inspected = false;
     Inputs saved{};
-    bool match(Inputs& in, float& elapsed) {
+    unsigned savedPropagations = 0;
+    bool match(Inputs& in, float& elapsed, unsigned& propagations) {
         constexpr unsigned widths[][15] = {{8, 8, 12},
                                            {8, 4},
                                            {8, 8, 8, 4},
@@ -242,15 +243,22 @@ struct PartitionGraphs {
         in.loops = partitions;
         CUdeviceptr velocities = 0;
         for (unsigned j = 0; j < partitions; ++j) {
-            if (!take(2) || ptr(0) != in.articulation || ptr(1) != in.core || ptr(2) != in.shared || u(3) != j)
-                return false;
-            if (!take(3) || ptr(0) != in.articulation || u(1) != j || (j && ptr(2) != velocities)) return false;
-            if (!j) {
-                velocities = ptr(2);
-                if (!take(4) || !common() || u(2) || u(3) != partitions - 1 || x(4) != -__FLT_MAX__ ||
-                    ptr(6) != in.articulation)
+            // PhysX propagates the articulation on partition zero and
+            // through the last partition containing an articulation batch.
+            // Subsequent rigid-only partitions are still solved in order.
+            if (!j || (pos < count && batch[pos].layout->phase == 2)) {
+                if (j != propagations) return false;
+                ++propagations;
+                if (!take(2) || ptr(0) != in.articulation || ptr(1) != in.core || ptr(2) != in.shared || u(3) != j)
                     return false;
-                elapsed = x(5);
+                if (!take(3) || ptr(0) != in.articulation || u(1) != j || (j && ptr(2) != velocities)) return false;
+                if (!j) {
+                    velocities = ptr(2);
+                    if (!take(4) || !common() || u(2) || u(3) != partitions - 1 || x(4) != -__FLT_MAX__ ||
+                        ptr(6) != in.articulation)
+                        return false;
+                    elapsed = x(5);
+                }
             }
             if (!take(5) || !common() || u(2) || u(3) != j || !flag(4) || x(5) != elapsed || x(6) != -__FLT_MAX__ ||
                 ptr(7) != in.articulation)
@@ -281,13 +289,16 @@ struct PartitionGraphs {
         if (inspected && !bodies) return CUDA_SUCCESS;
         Inputs in{};
         float elapsed = 0;
-        if (!match(in, elapsed)) return retained ? CUDA_ERROR_INVALID_VALUE : CUDA_SUCCESS;
+        unsigned propagations = 0;
+        if (!match(in, elapsed, propagations) || (inspected && propagations != savedPropagations))
+            return retained ? CUDA_ERROR_INVALID_VALUE : CUDA_SUCCESS;
         unsigned repeats = 1;
         if (!inspected) {
             inspected = true;
             saved = in;
+            savedPropagations = propagations;
             CHECK(kernels.init());
-            void* args[] = {&in, &kernels.plan};
+            void* args[] = {&in, &kernels.plan, &kernels.treeStorage, &propagations};
             CHECK(launch(kernels.review, 1, 1, 1, 256, 1, 1, 0, stream, args, nullptr));
             unsigned plan[4]{};
             CHECK(cuMemcpyDtoHAsync(plan, kernels.plan, sizeof(plan), stream));
@@ -301,9 +312,10 @@ struct PartitionGraphs {
             void* p[24];
             batch[1].unpack(p);
             tick = arg<float>(p, 1);
-            // Fusing the middle iterations is possible when the rigid and
-            // articulated blocks are independent. Future calls still have
-            // to match the exact expected step time and input buffers.
+            // Keep the moving bodies and both ends of each remapped
+            // contact in one block. Large wall manifolds need a separate
+            // pass after each iteration. Check subsequent launch inputs
+            // and step times even when we already ran the whole batch.
             if (affected != ~0u && elapsed == tick && plan[3]) repeats = plan[3];
         }
         if (retained && (elapsed != nextTime || std::memcmp(&in, &saved, sizeof(in)))) {
@@ -314,8 +326,9 @@ struct PartitionGraphs {
         if (bodies && !std::memcmp(&in, &saved, sizeof(in))) {
             if (!retained) {
                 void* args[] = {&in, &elapsed, &affected, &repeats, &kernels.treeStorage};
-                CHECK(launch(kernels.tree, affected == ~0u ? 1 : bodies, 1, 1, affected == ~0u ? 32 : 160, 1, 1,
-                             100352, stream, args, nullptr));
+                // One warp for the articulation plus six patch warps.
+                CHECK(launch(kernels.tree, affected == ~0u ? 1 : bodies, 1, 1, 224, 1, 1, 100352, stream, args,
+                             nullptr));
                 if (affected == ~0u)
                     CHECK(launch(kernels.walls, bodies - 1, 1, 1, 160, 1, 1, 100352, stream, args, nullptr));
                 retained = repeats;
