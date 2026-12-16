@@ -118,9 +118,12 @@ The final run measures throughput without tracing. The clock starts at the first
 
 ```bash
 python -m ehsbench.arena.oracle_frames .cache/check-banana --reference .cache/stock-banana
+python -m ehsbench.arena.oracle_report .cache/check-banana --reference .cache/stock-banana
 ```
 
-For an external cache use the corresponding host paths. This checks file completeness including the initial observation, blank images, repeated frames and the mean absolute RGB error in 8-bit levels. Compare the aligned error with the errors one frame ahead and behind. RTX frames can vary even with identical scene state.
+For an external cache use the corresponding host paths. The frame audit checks file completeness including the initial observation, blank images, repeated frames and the mean absolute RGB error in 8-bit levels. Compare the aligned error with the errors one frame ahead and behind. RTX frames can vary even with identical scene state.
+
+The offline trace report requires both saved traces and matching task, seed, layout seed and simulation settings. It checks the settling motion separately, then reports the number of changed components in each group, first differing sample, and the largest difference per field with both values and zero-based indices. For floating point fields it shows the spacing at the reference value. Any difference in the traces or score still causes a nonzero exit. The timing section separates the final call, which can include a new placement batch at automatic reset. The factor before that call measures simulator steps only. Use `rollout_factor` for the actual policy run.
 
 ## How the adapter works
 
