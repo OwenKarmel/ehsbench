@@ -117,17 +117,24 @@ def run_browser(client):
     ordinary leader solves IK and the follower checks task success.
     """
     from tools.browser_video import observe, open_browser, wait_for_video
+    from tools.video_link import browser_link
 
     # Limit software rendering threads on hosts with many cores. This only
     # changes the new thread and its child processes, never the simulator.
     if cpus := os.environ.get("VR_BROWSER_CPUS"):
         os.sched_setaffinity(0, {int(i) for i in cpus.split(",")})
     eye_size = int(os.environ.get("VR_EYE_SIZE", "384"))
+    rtt = float(os.environ.get("VR_RTT_MS", "0"))
+    mbps = float(os.environ.get("VR_DOWN_MBPS", "0"))
+    sync = os.environ.get("VR_SYNC_PANELS")
     if not 1 <= eye_size <= 4096 or not 1 <= client.rate <= 240:
         raise ValueError("Invalid simulated headset dimensions or refresh rate")
+    if sync not in (None, "0", "1") or not (0 <= rtt < math.inf and 0 <= mbps < math.inf):
+        raise ValueError("Invalid VR_SYNC_PANELS, VR_RTT_MS or VR_DOWN_MBPS")
     with ExitStack() as stack:
-        page = open_browser(stack, client.base_url + "/", "cameras", xr_hz=client.rate,
-                            eye_size=eye_size, camera_demo=True, timeout=90)
+        url = stack.enter_context(browser_link(client.base_url + "/", rtt, mbps))
+        page = open_browser(stack, url, "cameras", xr_hz=client.rate, eye_size=eye_size, camera_demo=True, timeout=90,
+                            sync_panels=None if sync is None else sync == "1")
         if client.mode == "teleop":
             page.wait_for_function("""task => benchDebug.status?.state === 'ready' &&
                 benchDebug.status.mode === 'teleop' && benchDebug.status.task === task &&
@@ -137,7 +144,7 @@ def run_browser(client):
             track = [client.hands(i / hz) for i in range(hz * duration)]
             page.evaluate("track => { window.probe.track = track; }", dict(hz=hz, samples=track))
         report = observe(page, episode=True, seconds=None, timeout=480)
-        report.update(simulated_xr=True, eye_size=eye_size, target_hz=client.rate)
+        report.update(simulated_xr=True, eye_size=eye_size, target_hz=client.rate, rtt_ms=rtt, down_mbps=mbps)
         return report
 
 
