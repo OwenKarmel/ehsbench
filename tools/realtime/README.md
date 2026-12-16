@@ -40,11 +40,12 @@ In another terminal, with the Quest connected over USB and debugging authorized,
 ```bash
 tools/realtime/vr-docker.sh --check teleop
 tools/realtime/vr-docker.sh --check demo
+tools/realtime/vr-docker.sh --check switch
 tools/realtime/vr-docker.sh --benchmark --task open_tube --require-realtime \
     --save-commands .cache/open_tube.npz --save-timing .cache/open_tube-times.npz
 ```
 
-The checks use an isolated Docker network. A synthetic WebSocket client drives the grips or watches a demo while a ROS subscriber measures the simulated joints. These checks cover the message transport and JPEG decoding. They cannot measure motion-to-photon latency on a physical Quest. The benchmark runs the actual policy, simulation, stage poses and camera worker without the network. It reports setup and initial planning separately, measures every subsequent decision, verifies the clock and decodes the last full set of images.
+The checks use an isolated Docker network. A synthetic WebSocket client drives the grips or watches a demo while a ROS subscriber measures the simulated joints. The switch check selects a new task through the headset menu and changes from teleoperation to a bottle-lifting demo without restarting Kit. These checks cover the message transport and JPEG decoding. They cannot measure motion-to-photon latency on a physical Quest. The benchmark runs the actual policy, simulation, stage poses and camera worker without the network. It reports setup and initial planning separately, measures every subsequent decision, verifies the clock and decodes the last full set of images.
 
 The default stage renderer exports USD geometry, transforms and materials, then renders four calibrated 640×480 views from the most recent live poses in a separate EGL process. It encodes JPEGs at 8 Hz and replaces a pending view when busy. The headset can also display the scene in 3D. The stage renderer uses rasterized lighting and shadows. Select `--renderer isaac` to compare native Isaac RTX rendering, which performs camera work on the simulation thread. The DROID harness below always uses its original Isaac cameras.
 
