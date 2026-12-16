@@ -149,7 +149,7 @@ struct Branch : FixedTree {
             auto& info = in.d->solverBodyDataPool[j];
             auto& bs = in.d->mBodySimBufferDeviceData[info.islandNodeIndex.index()];
             auto* pool = w.solverBodyVelPool + in.d->accumulatedBodyDeltaVOffset;
-            body[j].read(pool + j, nBodies);
+            if (load) body[j].read(pool + j, nBodies);
             if (!bs.disableGravity) body[j].v += (in.g * in.s->stepDt) * bs.sleepAngVelAccXYZ_accelScaleW.w;
         }
         mask[j] = 0;
@@ -260,10 +260,17 @@ struct Branch : FixedTree {
                 t.flush(in.s->iterativeData, in.s->iterativeData.blockConstraintBatch[in.d->numBatches + i], 0);
         }
         __syncwarp();
-        if (!j) {
+        // Each lane sums a different link. Keep the original slab
+        // order within each sum and finish all links before propagation.
+        if (j < n) {
             float scale = 1.f / float(ac);
+            V impulse = l[j].imp;
             for (unsigned s = 0; s < slabs; ++s)
-                if (affected[s] != ~0u) l[affected[s]].imp += impulses[s] * scale;
+                if (affected[s] == j) impulse += impulses[s] * scale;
+            l[j].imp = impulse;
+        }
+        __syncwarp();
+        if (!j) {
             if (p + 1 < armParts) {
                 unsigned next = p + 1, common = hold[next];
                 unsigned field = bits[next];
@@ -314,18 +321,27 @@ struct Branch : FixedTree {
             if (!j) {
                 float scale = 1.f / float(max(1, __popc(mask[r])));
                 body[r] += z * scale;
-                auto& w = in.s->iterativeData;
-                if (affectedBodies != ~0u) {
-                    applyLocal(in, r, elapsed, save);
-                    auto& tx = in.d->solverBodyTxIDataPool[r];
-                    body[r].advance(tx, in.s->stepDt);
-                    auto* refs = in.d->solverBodyReferences + (r - island.mBodyStartIndex) * ns;
+            }
+        }
+        __syncwarp();
+        // No other block touches an active body. Keep its state in shared
+        // memory until the last iteration, then publish the averaged result
+        // and the initial velocities for PhysX's next position iteration.
+        if (j >= island.mBodyStartIndex && j < in.d->numSolverBodies && (affectedBodies & (1u << j))) {
+            auto& w = in.s->iterativeData;
+            if (affectedBodies != ~0u) {
+                applyLocal(in, j, elapsed, save);
+                auto& tx = in.d->solverBodyTxIDataPool[j];
+                body[j].advance(tx, in.s->stepDt);
+                if (save) {
+                    auto* refs = in.d->solverBodyReferences + (j - island.mBodyStartIndex) * ns;
                     for (unsigned i = 0; i < ns; ++i)
                         if (refs[i].mRemappedBodyIndex != ~0u)
-                            body[r].write(w.solverBodyVelPool + refs[i].mRemappedBodyIndex, 32);
+                            body[j].write(w.solverBodyVelPool + refs[i].mRemappedBodyIndex, 32);
                 }
-                body[r].write(w.solverBodyVelPool + in.d->accumulatedBodyDeltaVOffset + r, in.d->numSolverBodies);
             }
+            if (save)
+                body[j].write(w.solverBodyVelPool + in.d->accumulatedBodyDeltaVOffset + j, in.d->numSolverBodies);
         }
         __syncwarp();
     }

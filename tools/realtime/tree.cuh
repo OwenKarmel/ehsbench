@@ -9,6 +9,7 @@ constexpr int treeSize = 32;
 struct FixedTree {
     Dof d[treeSize];
     Link l[treeSize];
+    unsigned movingMask;
     unsigned n, count, parent[treeSize], first[treeSize], last[treeSize], joint[treeSize], path[treeSize];
     float st[treeSize], speed[treeSize];
     V start[treeSize], root;
@@ -83,6 +84,8 @@ struct FixedTree {
                 st[j] = q.mDeferredQstZ[0];
             }
         }
+        auto mask = __ballot_sync(FULL_MASK, j < body.mNumLinks[0] && joint[j] != ~0u);
+        if (!j) movingMask = mask;
         if (j < body.mNumMimicJoints[0]) {
             auto& v = a.mArticulationMimicJointBlocks[j];
             pair[j] = {v.mLinkA[0],
@@ -150,6 +153,34 @@ struct FixedTree {
         }
         return z;
     }
+    // Unroll a common stem of seven consecutive moving links. The two
+    // path masks and the moving mask must contain every link in the
+    // stem. Shorter, fixed or branching paths use the normal traversal.
+    static constexpr int stemLength = 7;
+    DEV V prefixDown(float& out) {
+        V v = V::Zero();
+#pragma unroll
+        for (int j = 1; j <= stemLength; ++j) {
+            auto& q = d[j];
+            v = translate(-l[j].rw, v);
+            out = q.inv * (st[j] - q.Is.innerProduct(v));
+            v += V::Zero() + q.motion * out;
+        }
+        return v;
+    }
+    DEV V prefixUp(V z, float f) {
+#pragma unroll
+        for (int j = stemLength; j >= 1; --j) {
+            auto& q = d[j];
+            l[j].si += z;
+            float t = f - q.motion.innerProduct(z);
+            st[j] += t;
+            z += q.IsInvD * t;
+            z = translate(l[j].rw, z);
+            f = 0.f;
+        }
+        return z;
+    }
     DEV void mimic(float bias, float dt, float invDt) {
         for (unsigned j = 0; j < count; ++j) {
             const auto& p = pair[j];
@@ -157,7 +188,11 @@ struct FixedTree {
             const auto& b = d[p.linkB];
             unsigned x = path[p.linkA], y = path[p.linkB], common = x & y;
             float s = 0;
-            V v = down(common, V::Zero(), s);
+            constexpr unsigned stem = (2u << stemLength) - 2u;
+            bool fast = (common & movingMask & stem) == stem;
+            unsigned rest = fast ? common & ~stem : common;
+            V v = fast ? prefixDown(s) : V::Zero();
+            v = down(rest, v, s);
             float sa = s, sb = s;
             down(x & ~common, v, sa);
             down(y & ~common, v, sb);
@@ -169,7 +204,11 @@ struct FixedTree {
             float f = 0.f;
             if (common == x) f += ja;
             if (common == y) f += jb;
-            root += up(common, za + zb, f);
+            V z = up(rest, za + zb, f);
+            // The coupled joint's force enters only at the first
+            // visited link, which may be above the unrolled range.
+            if (fast) z = prefixUp(z, rest ? 0.f : f);
+            root += z;
         }
     }
     // Reverse-order, depth-first traversal. A sibling sees the response

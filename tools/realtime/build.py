@@ -149,6 +149,7 @@ def compile_all(repo: Path, cuda: Path, build: Path, arch: str, tests: bool = Fa
         test_dir = ROOT.parents[1] / "tests"
         run(*options, f"-L{cuda / 'lib'}", test_dir / "correlation.cu", "-o", build / "test-correlation")
         run(*options, f"-L{cuda / 'lib'}", test_dir / "projections.cu", "-o", build / "test-projections")
+        run(*options, f"-L{cuda / 'lib'}", test_dir / "tree.cu", "-o", build / "test-tree")
         run("g++", "-std=c++17", f"-I{cuda / 'include'}", test_dir / "partition_graphs.cpp",
             *driver, "-o", build / "test-partitions")
     run("g++", "-std=c++17", "-O3", "-fPIC", "-shared", f"-I{cuda / 'include'}", ROOT / "launch.cpp",
@@ -177,7 +178,7 @@ def main():
         (build / "architecture").write_text(args.arch + "\n")
         outputs = ["mesh.cubin", "solver.cubin", "midphase.cubin", "libehsbench.so", "libehsik.so", "architecture"]
         if args.with_tests:
-            outputs.extend(["test-correlation", "test-projections", "test-partitions"])
+            outputs.extend(["test-correlation", "test-projections", "test-tree", "test-partitions"])
         for name in outputs:
             os.replace(build / name, out / name)
         shutil.copy2(ROOT / "LICENSE-PhysX.txt", out)
