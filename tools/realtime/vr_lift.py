@@ -13,7 +13,6 @@ from scipy.spatial.transform import Rotation
 from vr_leader_bench.fake_headset import controller
 from vr_leader_bench.robots import get_robot
 from vr_leader_bench.ros.leader import LeaderConfig, VirtualLeader, rig_layouts
-from vr_leader_bench.vr.controllers import ControllerConfig
 
 from ehsbench import rig, robot
 from ehsbench.arena.env import home_action
@@ -44,7 +43,7 @@ class LiftGesture:
         # Let the physical racks reach it before squeezing around the tube.
         gap = positions[:, -1]
         self.grasp = int(np.flatnonzero(np.diff(gap) < 0)[0]) + 1
-        config = ControllerConfig()
+        config = leader.config.controller
         travel = gap.max() / robot.GRIPPER_OPEN / (4 * config.claw_rate)
         self.partial = -(config.claw_deadzone + travel * (1 - config.claw_deadzone))
 
