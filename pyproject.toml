@@ -13,6 +13,7 @@ dependencies = ["numpy", "scipy", "pillow", "trimesh"]
 
 [project.optional-dependencies]
 test = ["pytest"]
+examples = ["mujoco>=3.3", "opencv-python-headless"]
 
 [tool.setuptools.packages.find]
 include = ["ehsbench*"]

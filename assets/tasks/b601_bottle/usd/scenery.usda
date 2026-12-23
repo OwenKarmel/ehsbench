@@ -1,0 +1,525 @@
+#usda 1.0
+(
+    defaultPrim = "scenery"
+    kilogramsPerUnit = 1
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "scenery"
+{
+    def Cube "bench_top" (
+        prepend apiSchemas = ["PhysicsCollisionAPI", "MaterialBindingAPI"]
+    )
+    {
+        rel material:binding:physics = </scenery/PhysicsMaterials/bench> (
+            bindMaterialAs = "weakerThanDescendants"
+        )
+        color3f[] primvars:displayColor = [(0.82, 0.83, 0.8)]
+        double size = 2
+        float3 xformOp:scale = (0.5, 0.4, 0.02)
+        double3 xformOp:translate = (0.25, 0, 0.73)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def "PhysicsMaterials"
+    {
+        def Material "bench" (
+            prepend apiSchemas = ["PhysicsMaterialAPI"]
+        )
+        {
+            float physics:dynamicFriction = 1
+            float physics:restitution = 0
+            float physics:staticFriction = 1
+        }
+    }
+
+    def Xform "props"
+    {
+        def Cube "back_wall"
+        {
+            color3f[] primvars:displayColor = [(0.9, 0.91, 0.89)]
+            double size = 2
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (0.02, 3, 1.4)
+            double3 xformOp:translate = (2.15, 0, 1.4)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Cube "bench_leg__1_1"
+        {
+            color3f[] primvars:displayColor = [(0.35, 0.37, 0.4)]
+            double size = 2
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (0.025, 0.025, 0.365)
+            double3 xformOp:translate = (-0.2, -0.35, 0.365)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Cube "bench_leg__11"
+        {
+            color3f[] primvars:displayColor = [(0.35, 0.37, 0.4)]
+            double size = 2
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (0.025, 0.025, 0.365)
+            double3 xformOp:translate = (-0.2, 0.35, 0.365)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Cube "bench_leg_1_1"
+        {
+            color3f[] primvars:displayColor = [(0.35, 0.37, 0.4)]
+            double size = 2
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (0.025, 0.025, 0.365)
+            double3 xformOp:translate = (0.7, -0.35, 0.365)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Cube "bench_leg_11"
+        {
+            color3f[] primvars:displayColor = [(0.35, 0.37, 0.4)]
+            double size = 2
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (0.025, 0.025, 0.365)
+            double3 xformOp:translate = (0.7, 0.35, 0.365)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Cube "bench2_top"
+        {
+            color3f[] primvars:displayColor = [(0.15, 0.16, 0.17)]
+            double size = 2
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (0.3, 0.65, 0.02)
+            double3 xformOp:translate = (1.1, 0.3, 0.88)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Cube "bench2_cabinet"
+        {
+            color3f[] primvars:displayColor = [(0.35, 0.37, 0.4)]
+            double size = 2
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (0.27, 0.62, 0.43)
+            double3 xformOp:translate = (1.07, 0.3, 0.43)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Cylinder "cam_pole"
+        {
+            uniform token axis = "Z"
+            double height = 0.61
+            color3f[] primvars:displayColor = [(0.25, 0.25, 0.27)]
+            double radius = 0.012
+            quatf xformOp:orient = (0, 1, 0, 0)
+            double3 xformOp:translate = (-0.21, 0.31, 1.055)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Cylinder "cam_pole_arm"
+        {
+            uniform token axis = "Z"
+            double height = 0.042426
+            color3f[] primvars:displayColor = [(0.25, 0.25, 0.27)]
+            double radius = 0.01
+            quatf xformOp:orient = (0.707107, -0.5, -0.5, 0)
+            double3 xformOp:translate = (-0.195, 0.295, 1.36)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Cube "tube_rack"
+        {
+            color3f[] primvars:displayColor = [(0.15, 0.45, 0.8)]
+            double size = 2
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (0.06, 0.12, 0.03)
+            double3 xformOp:translate = (1.18, 0.18, 0.93)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Capsule "rack_tube_0"
+        {
+            uniform token axis = "Z"
+            double height = 0.07
+            color3f[] primvars:displayColor = [(0.9, 0.9, 0.85)]
+            float[] primvars:displayOpacity = [0.6]
+            double radius = 0.008
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (1.168, 0.12, 0.97)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "rack_tube_1"
+        {
+            uniform token axis = "Z"
+            double height = 0.07
+            color3f[] primvars:displayColor = [(0.9, 0.9, 0.85)]
+            float[] primvars:displayOpacity = [0.6]
+            double radius = 0.008
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (1.193, 0.12, 0.97)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "rack_tube_2"
+        {
+            uniform token axis = "Z"
+            double height = 0.07
+            color3f[] primvars:displayColor = [(0.9, 0.9, 0.85)]
+            float[] primvars:displayOpacity = [0.6]
+            double radius = 0.008
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (1.168, 0.152, 0.97)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "rack_tube_3"
+        {
+            uniform token axis = "Z"
+            double height = 0.07
+            color3f[] primvars:displayColor = [(0.9, 0.9, 0.85)]
+            float[] primvars:displayOpacity = [0.6]
+            double radius = 0.008
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (1.193, 0.152, 0.97)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "rack_tube_4"
+        {
+            uniform token axis = "Z"
+            double height = 0.07
+            color3f[] primvars:displayColor = [(0.9, 0.9, 0.85)]
+            float[] primvars:displayOpacity = [0.6]
+            double radius = 0.008
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (1.168, 0.184, 0.97)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "rack_tube_5"
+        {
+            uniform token axis = "Z"
+            double height = 0.07
+            color3f[] primvars:displayColor = [(0.9, 0.9, 0.85)]
+            float[] primvars:displayOpacity = [0.6]
+            double radius = 0.008
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (1.193, 0.184, 0.97)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Cylinder "beaker"
+        {
+            uniform token axis = "Z"
+            double height = 0.12
+            color3f[] primvars:displayColor = [(0.85, 0.9, 0.95)]
+            float[] primvars:displayOpacity = [0.35]
+            double radius = 0.04
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (1.22, 0.44, 0.96)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Cylinder "beaker_liquid"
+        {
+            uniform token axis = "Z"
+            double height = 0.07
+            color3f[] primvars:displayColor = [(0.2, 0.4, 0.9)]
+            float[] primvars:displayOpacity = [0.7]
+            double radius = 0.037
+            quatf xformOp:orient = (1, 0, 0, 0)
+            double3 xformOp:translate = (1.22, 0.44, 0.937)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Cube "notebook"
+        {
+            color3f[] primvars:displayColor = [(0.85, 0.25, 0.2)]
+            double size = 2
+            quatf xformOp:orient = (0.988771, 0, 0, 0.149438)
+            float3 xformOp:scale = (0.1, 0.075, 0.006)
+            double3 xformOp:translate = (1.05, 0.6, 0.906)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Cube "tip_box"
+        {
+            color3f[] primvars:displayColor = [(0.95, 0.75, 0.1)]
+            double size = 2
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (0.06, 0.04, 0.035)
+            double3 xformOp:translate = (1.25, -0.08, 0.935)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Cube "monitor"
+        {
+            color3f[] primvars:displayColor = [(0.08, 0.08, 0.09)]
+            double size = 2
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (0.02, 0.25, 0.16)
+            double3 xformOp:translate = (0.9, 0.5, 1.2)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Cube "monitor_stand"
+        {
+            color3f[] primvars:displayColor = [(0.08, 0.08, 0.09)]
+            double size = 2
+            quatf xformOp:orient = (1, 0, 0, 0)
+            float3 xformOp:scale = (0.06, 0.06, 0.07)
+            double3 xformOp:translate = (0.9, 0.5, 0.97)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Capsule "tech_leg_l"
+        {
+            uniform token axis = "Z"
+            double height = 0.780016
+            color3f[] primvars:displayColor = [(0.16, 0.2, 0.32)]
+            double radius = 0.06
+            quatf xformOp:orient = (-0, 0.000001, 0.999995, -0.003205)
+            double3 xformOp:translate = (1.62, 0.1525, 0.47)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Cube "tech_shoe_l"
+        {
+            color3f[] primvars:displayColor = [(0.1, 0.1, 0.1)]
+            double size = 2
+            quatf xformOp:orient = (0.000001, 0, 0, 1)
+            float3 xformOp:scale = (0.13, 0.05, 0.04)
+            double3 xformOp:translate = (1.57, 0.15, 0.04)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Capsule "tech_leg_r"
+        {
+            uniform token axis = "Z"
+            double height = 0.780016
+            color3f[] primvars:displayColor = [(0.16, 0.2, 0.32)]
+            double radius = 0.06
+            quatf xformOp:orient = (0, 0.000001, 0.999995, 0.003205)
+            double3 xformOp:translate = (1.62, 0.3475, 0.47)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Cube "tech_shoe_r"
+        {
+            color3f[] primvars:displayColor = [(0.1, 0.1, 0.1)]
+            double size = 2
+            quatf xformOp:orient = (0.000001, 0, 0, 1)
+            float3 xformOp:scale = (0.13, 0.05, 0.04)
+            double3 xformOp:translate = (1.57, 0.35, 0.04)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Capsule "tech_hips"
+        {
+            uniform token axis = "Z"
+            double height = 0.14
+            color3f[] primvars:displayColor = [(0.95, 0.95, 0.96)]
+            double radius = 0.13
+            quatf xformOp:orient = (0.000001, 0.000001, 0.707107, 0.707107)
+            double3 xformOp:translate = (1.62, 0.25, 0.92)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Cylinder "tech_coat_skirt"
+        {
+            uniform token axis = "Z"
+            double height = 0.28
+            color3f[] primvars:displayColor = [(0.95, 0.95, 0.96)]
+            double radius = 0.17
+            quatf xformOp:orient = (0.000001, 0, 0, 1)
+            double3 xformOp:translate = (1.62, 0.25, 0.86)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "tech_chest"
+        {
+            uniform token axis = "Z"
+            double height = 0.12
+            color3f[] primvars:displayColor = [(0.95, 0.95, 0.96)]
+            double radius = 0.15
+            quatf xformOp:orient = (0.077626, -0.077624, 0.702833, 0.702833)
+            double3 xformOp:translate = (1.602542, 0.25, 1.028072)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "tech_upper"
+        {
+            uniform token axis = "Z"
+            double height = 0.16
+            color3f[] primvars:displayColor = [(0.95, 0.95, 0.96)]
+            double radius = 0.14
+            quatf xformOp:orient = (0.077626, -0.077624, 0.702833, 0.702833)
+            double3 xformOp:translate = (1.571989, 0.25, 1.164697)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "tech_belly"
+        {
+            uniform token axis = "Z"
+            double height = 0.16
+            color3f[] primvars:displayColor = [(0.95, 0.95, 0.96)]
+            double radius = 0.14
+            quatf xformOp:orient = (0.109778, 0.000001, 0.993956, -0)
+            double3 xformOp:translate = (1.602542, 0.25, 1.028072)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "tech_neck"
+        {
+            uniform token axis = "Z"
+            double height = 0.09
+            color3f[] primvars:displayColor = [(0.8, 0.62, 0.5)]
+            double radius = 0.045
+            quatf xformOp:orient = (0.109778, 0.000001, 0.993956, -0)
+            double3 xformOp:translate = (1.538164, 0.25, 1.315962)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Sphere "tech_head"
+        {
+            color3f[] primvars:displayColor = [(0.8, 0.62, 0.5)]
+            double radius = 1
+            quatf xformOp:orient = (0.000001, -0.109778, 0, 0.993956)
+            float3 xformOp:scale = (0.085, 0.075, 0.105)
+            double3 xformOp:translate = (1.510885, 0.25, 1.437949)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Sphere "tech_hair"
+        {
+            color3f[] primvars:displayColor = [(0.18, 0.12, 0.08)]
+            double radius = 1
+            quatf xformOp:orient = (0.000001, -0.109778, 0, 0.993956)
+            float3 xformOp:scale = (0.09, 0.08, 0.075)
+            double3 xformOp:translate = (1.513867, 0.25, 1.479603)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Cube "tech_glasses"
+        {
+            color3f[] primvars:displayColor = [(0.7, 0.8, 0.9)]
+            float[] primvars:displayOpacity = [0.6]
+            double size = 2
+            quatf xformOp:orient = (0.000001, -0.109778, 0, 0.993956)
+            float3 xformOp:scale = (0.004, 0.065, 0.016)
+            double3 xformOp:translate = (1.427267, 0.250001, 1.431546)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Sphere "tech_mask"
+        {
+            color3f[] primvars:displayColor = [(0.55, 0.75, 0.85)]
+            double radius = 1
+            quatf xformOp:orient = (0.000001, -0.109778, 0, 0.993956)
+            float3 xformOp:scale = (0.03, 0.06, 0.04)
+            double3 xformOp:translate = (1.457272, 0.25, 1.379848)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+
+        def Capsule "tech_left_upperarm"
+        {
+            uniform token axis = "Z"
+            double height = 0.28
+            color3f[] primvars:displayColor = [(0.95, 0.95, 0.96)]
+            double radius = 0.05
+            quatf xformOp:orient = (0.058126, 0.259866, 0.110296, 0.957562)
+            double3 xformOp:translate = (1.489608, 0.014657, 1.095807)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "tech_left_forearm"
+        {
+            uniform token axis = "Z"
+            double height = 0.22
+            color3f[] primvars:displayColor = [(0.95, 0.95, 0.96)]
+            double radius = 0.042
+            quatf xformOp:orient = (0.103889, 0.687134, 0.068927, 0.715754)
+            double3 xformOp:translate = (1.308363, -0.005835, 0.973041)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "tech_left_glove"
+        {
+            uniform token axis = "Z"
+            double height = 0.07
+            color3f[] primvars:displayColor = [(0.35, 0.45, 0.85)]
+            double radius = 0.04
+            quatf xformOp:orient = (0.103889, 0.687134, 0.068927, 0.715754)
+            double3 xformOp:translate = (1.153679, 0.001001, 0.965881)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "tech_right_upperarm"
+        {
+            uniform token axis = "Z"
+            double height = 0.28
+            color3f[] primvars:displayColor = [(0.95, 0.95, 0.96)]
+            double radius = 0.05
+            quatf xformOp:orient = (-0.049695, 0.187385, -0.114342, 0.974342)
+            double3 xformOp:translate = (1.508366, 0.488587, 1.086985)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "tech_right_forearm"
+        {
+            uniform token axis = "Z"
+            double height = 0.22
+            color3f[] primvars:displayColor = [(0.95, 0.95, 0.96)]
+            double radius = 0.042
+            quatf xformOp:orient = (-0.105578, 0.704811, -0.066311, 0.698354)
+            double3 xformOp:translate = (1.345827, 0.510991, 0.960731)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "tech_right_glove"
+        {
+            uniform token axis = "Z"
+            double height = 0.07
+            color3f[] primvars:displayColor = [(0.35, 0.45, 0.85)]
+            double radius = 0.04
+            quatf xformOp:orient = (-0.105578, 0.704811, -0.066311, 0.698354)
+            double3 xformOp:translate = (1.191073, 0.502279, 0.96109)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Capsule "tech_pipette"
+        {
+            uniform token axis = "Z"
+            double height = 0.16
+            color3f[] primvars:displayColor = [(0.92, 0.92, 0.88)]
+            double radius = 0.012
+            quatf xformOp:orient = (-0.105578, 0.704811, -0.066311, 0.698354)
+            double3 xformOp:translate = (1.136476, 0.494369, 0.980625)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Cylinder "tech_pipette_tip"
+        {
+            uniform token axis = "Z"
+            double height = 0.06
+            color3f[] primvars:displayColor = [(0.95, 0.95, 0.95)]
+            float[] primvars:displayOpacity = [0.7]
+            double radius = 0.004
+            quatf xformOp:orient = (-0.105578, 0.704811, -0.066311, 0.698354)
+            double3 xformOp:translate = (1.02665, 0.488186, 0.980879)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]
+        }
+
+        def Cube "top_left_housing"
+        {
+            color3f[] primvars:displayColor = [(0.08, 0.08, 0.09)]
+            double size = 2
+            quatf xformOp:orient = (0.539162, 0.344934, -0.414058, -0.64721)
+            float3 xformOp:scale = (0.045, 0.0125, 0.013)
+            double3 xformOp:translate = (-0.192502, 0.282296, 1.335868)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient", "xformOp:scale"]
+        }
+    }
+}

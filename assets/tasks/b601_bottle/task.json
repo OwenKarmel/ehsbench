@@ -1,0 +1,1428 @@
+{
+ "task": "b601_bottle",
+ "source": "tools/build_b601_bottle.py (geometry: tools/bottle_threads.py); generated, do not edit",
+ "conventions": {
+  "units": "metres, radians, kg, seconds",
+  "frame": "world, z up; the arm faces +x, its left is +y",
+  "quaternions": "w x y z",
+  "cameras": "look along -z with +y up (OpenGL/USD; Isaac Lab convention='opengl')",
+  "primitive_sizes": "box/ellipsoid half-extents; cylinder/capsule (radius, half-length); sphere radius"
+ },
+ "physics_physx": {
+  "dt": 0.008333333333333333,
+  "solver": "TGS",
+  "position_iterations": 192,
+  "velocity_iterations": 1,
+  "gpu_max_num_partitions": 1,
+  "note": "as Isaac Lab's Factory nut threading; validated by tools/check_cap_thread_isaac.py"
+ },
+ "table": {
+  "top_height": 0.75,
+  "center": [
+   0.25,
+   0.0,
+   0.73
+  ],
+  "half_extents": [
+   0.5,
+   0.4,
+   0.02
+  ],
+  "friction": 1.0
+ },
+ "robot": {
+  "name": "b601",
+  "urdf": "assets/robots/b601/urdf/ReBot_Arm_DM_sim.urdf",
+  "urdf_note": "ReBot_Arm_DM.urdf with finger collisions from the MJCF's convex pad pieces (tools/build_b601_bottle.py write_sim_urdf)",
+  "mjcf": "assets/robots/b601/mjcf/rebotarm_b601_colored.xml",
+  "base": {
+   "pos": [
+    0.0,
+    0.0,
+    0.75
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  "ready": [
+   0.0,
+   -1.71,
+   -1.35,
+   1.21,
+   0.0,
+   0.0
+  ],
+  "gripper_open": 0.05,
+  "fingers": "finger_left 0..0.05 m; finger_right = -finger_left",
+  "pinch_site": {
+   "parent": "end_link",
+   "pos": [
+    -0.015,
+    0.0,
+    0.0
+   ]
+  },
+  "drives": "none in the source files. Damiao DM4340P on joints 1-3 (27 N m peak), DM4310 on 4-6 and the gripper (7 N m). The MuJoCo preview's gains are guesses; tune the Isaac drives to the real arm.",
+  "wrist_turn_per_grasp": "joint6 spans +-3.14 rad: under one turn per grasp, so unscrewing needs a regrasp"
+ },
+ "bottle": {
+  "pos": [
+   0.34,
+   -0.1,
+   0.75
+  ],
+  "quat_wxyz": [
+   1.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "origin": "bottom centre",
+  "mass": 0.47,
+  "com": [
+   0.0,
+   0.0,
+   0.055
+  ],
+  "usd": "assets/tasks/b601_bottle/usd/bottle.usda",
+  "visual_meshes": [
+   "meshes/bottle_glass.obj",
+   "meshes/bottle_label.obj"
+  ],
+  "label_textures": {
+   "formalin": "meshes/label_formalin.png",
+   "water": "meshes/label_water.png"
+  },
+  "label_mesh": "meshes/bottle_label.obj",
+  "collision": {
+   "body": "meshes/bottle_body_collision.obj (convex hull: a flat-based cylinder)",
+   "shoulder": "meshes/bottle_shoulder_collision.obj (convex hull)",
+   "neck": "meshes/neck_thread_collision.obj (SDF)",
+   "lip_stop": "meshes/lip_stop_collision.obj (convex hull)"
+  },
+  "friction": {
+   "body": 0.6,
+   "thread": 0.25,
+   "thread_combine": "min"
+  }
+ },
+ "cap": {
+  "origin": "top centre",
+  "mass": 0.008,
+  "usd": "assets/tasks/b601_bottle/usd/cap.usda",
+  "visual_mesh": "meshes/bottle_cap.obj",
+  "collision": {
+   "shell": "meshes/cap_thread_collision.obj (SDF)",
+   "ceiling_stop": "meshes/ceiling_stop_collision.obj (convex hull)"
+  },
+  "friction": 1.0
+ },
+ "thread": {
+  "type": "single-start right-hand thread; unscrews anticlockwise seen from above",
+  "pitch": 0.00423,
+  "depth": 0.0012,
+  "engaged_turns": 1.73,
+  "neck": {
+   "root_radius": 0.0125,
+   "crest_radius": 0.0137,
+   "z": [
+    0.126,
+    0.146
+   ],
+   "thread_z": [
+    0.1285,
+    0.1371179
+   ]
+  },
+  "cap": {
+   "outer_radius": 0.0158,
+   "height": 0.0195,
+   "top_thickness": 0.0025,
+   "root_radius": 0.01395,
+   "crest_radius": 0.012750000000000001,
+   "thread_z_in_cap_frame": [
+    -0.0187,
+    -0.011200000000000002
+   ]
+  },
+  "seated_cap_z_in_bottle_frame": 0.1485,
+  "seated_axial_play": 0.0001,
+  "release_turns": 1.29,
+  "release_rule": "geometric: the cap is free once its thread clears the neck's, after release_turns anticlockwise turns from seated; no scripted release"
+ },
+ "cameras": {
+  "top_left": {
+   "parent": "world",
+   "pos": [
+    -0.18,
+    0.28,
+    1.33
+   ],
+   "quat_wxyz": [
+    0.539162,
+    0.344934,
+    -0.414058,
+    -0.64721
+   ],
+   "fovy_deg": 62,
+   "resolution": [
+    640,
+    480
+   ]
+  },
+  "wrist": {
+   "parent": "end_link",
+   "pos": [
+    -0.112,
+    0.0,
+    0.052
+   ],
+   "quat_wxyz": [
+    0.606109,
+    0.364187,
+    -0.364187,
+    -0.606109
+   ],
+   "fovy_deg": 75,
+   "resolution": [
+    640,
+    480
+   ]
+  }
+ },
+ "scenery": [
+  {
+   "name": "back_wall",
+   "type": "box",
+   "size": [
+    0.02,
+    3.0,
+    1.4
+   ],
+   "pos": [
+    2.15,
+    0.0,
+    1.4
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.9,
+    0.91,
+    0.89,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "bench_top",
+   "type": "box",
+   "size": [
+    0.5,
+    0.4,
+    0.02
+   ],
+   "pos": [
+    0.25,
+    0.0,
+    0.73
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.82,
+    0.83,
+    0.8,
+    1.0
+   ],
+   "collides": true
+  },
+  {
+   "name": "bench_leg_-1-1",
+   "type": "box",
+   "size": [
+    0.025,
+    0.025,
+    0.365
+   ],
+   "pos": [
+    -0.2,
+    -0.35,
+    0.365
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.35,
+    0.37,
+    0.4,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "bench_leg_-11",
+   "type": "box",
+   "size": [
+    0.025,
+    0.025,
+    0.365
+   ],
+   "pos": [
+    -0.2,
+    0.35,
+    0.365
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.35,
+    0.37,
+    0.4,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "bench_leg_1-1",
+   "type": "box",
+   "size": [
+    0.025,
+    0.025,
+    0.365
+   ],
+   "pos": [
+    0.7,
+    -0.35,
+    0.365
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.35,
+    0.37,
+    0.4,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "bench_leg_11",
+   "type": "box",
+   "size": [
+    0.025,
+    0.025,
+    0.365
+   ],
+   "pos": [
+    0.7,
+    0.35,
+    0.365
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.35,
+    0.37,
+    0.4,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "bench2_top",
+   "type": "box",
+   "size": [
+    0.3,
+    0.65,
+    0.02
+   ],
+   "pos": [
+    1.1,
+    0.3,
+    0.88
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.15,
+    0.16,
+    0.17,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "bench2_cabinet",
+   "type": "box",
+   "size": [
+    0.27,
+    0.62,
+    0.43
+   ],
+   "pos": [
+    1.07,
+    0.3,
+    0.43
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.35,
+    0.37,
+    0.4,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "cam_pole",
+   "type": "cylinder",
+   "size": [
+    0.012,
+    0.305
+   ],
+   "pos": [
+    -0.21,
+    0.31,
+    1.055
+   ],
+   "quat_wxyz": [
+    0.0,
+    1.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.25,
+    0.25,
+    0.27,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "cam_pole_arm",
+   "type": "cylinder",
+   "size": [
+    0.01,
+    0.021213
+   ],
+   "pos": [
+    -0.195,
+    0.295,
+    1.36
+   ],
+   "quat_wxyz": [
+    0.707107,
+    -0.5,
+    -0.5,
+    0.0
+   ],
+   "rgba": [
+    0.25,
+    0.25,
+    0.27,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tube_rack",
+   "type": "box",
+   "size": [
+    0.06,
+    0.12,
+    0.03
+   ],
+   "pos": [
+    1.18,
+    0.18,
+    0.93
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.15,
+    0.45,
+    0.8,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "rack_tube_0",
+   "type": "capsule",
+   "size": [
+    0.008,
+    0.035
+   ],
+   "pos": [
+    1.168,
+    0.12,
+    0.97
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.9,
+    0.9,
+    0.85,
+    0.6
+   ],
+   "collides": false
+  },
+  {
+   "name": "rack_tube_1",
+   "type": "capsule",
+   "size": [
+    0.008,
+    0.035
+   ],
+   "pos": [
+    1.193,
+    0.12,
+    0.97
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.9,
+    0.9,
+    0.85,
+    0.6
+   ],
+   "collides": false
+  },
+  {
+   "name": "rack_tube_2",
+   "type": "capsule",
+   "size": [
+    0.008,
+    0.035
+   ],
+   "pos": [
+    1.168,
+    0.152,
+    0.97
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.9,
+    0.9,
+    0.85,
+    0.6
+   ],
+   "collides": false
+  },
+  {
+   "name": "rack_tube_3",
+   "type": "capsule",
+   "size": [
+    0.008,
+    0.035
+   ],
+   "pos": [
+    1.193,
+    0.152,
+    0.97
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.9,
+    0.9,
+    0.85,
+    0.6
+   ],
+   "collides": false
+  },
+  {
+   "name": "rack_tube_4",
+   "type": "capsule",
+   "size": [
+    0.008,
+    0.035
+   ],
+   "pos": [
+    1.168,
+    0.184,
+    0.97
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.9,
+    0.9,
+    0.85,
+    0.6
+   ],
+   "collides": false
+  },
+  {
+   "name": "rack_tube_5",
+   "type": "capsule",
+   "size": [
+    0.008,
+    0.035
+   ],
+   "pos": [
+    1.193,
+    0.184,
+    0.97
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.9,
+    0.9,
+    0.85,
+    0.6
+   ],
+   "collides": false
+  },
+  {
+   "name": "beaker",
+   "type": "cylinder",
+   "size": [
+    0.04,
+    0.06
+   ],
+   "pos": [
+    1.22,
+    0.44,
+    0.96
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.85,
+    0.9,
+    0.95,
+    0.35
+   ],
+   "collides": false
+  },
+  {
+   "name": "beaker_liquid",
+   "type": "cylinder",
+   "size": [
+    0.037,
+    0.035
+   ],
+   "pos": [
+    1.22,
+    0.44,
+    0.937
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.2,
+    0.4,
+    0.9,
+    0.7
+   ],
+   "collides": false
+  },
+  {
+   "name": "notebook",
+   "type": "box",
+   "size": [
+    0.1,
+    0.075,
+    0.006
+   ],
+   "pos": [
+    1.05,
+    0.6,
+    0.906
+   ],
+   "quat_wxyz": [
+    0.988771,
+    0.0,
+    0.0,
+    0.149438
+   ],
+   "rgba": [
+    0.85,
+    0.25,
+    0.2,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tip_box",
+   "type": "box",
+   "size": [
+    0.06,
+    0.04,
+    0.035
+   ],
+   "pos": [
+    1.25,
+    -0.08,
+    0.935
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.95,
+    0.75,
+    0.1,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "monitor",
+   "type": "box",
+   "size": [
+    0.02,
+    0.25,
+    0.16
+   ],
+   "pos": [
+    0.9,
+    0.5,
+    1.2
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.08,
+    0.08,
+    0.09,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "monitor_stand",
+   "type": "box",
+   "size": [
+    0.06,
+    0.06,
+    0.07
+   ],
+   "pos": [
+    0.9,
+    0.5,
+    0.97
+   ],
+   "quat_wxyz": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rgba": [
+    0.08,
+    0.08,
+    0.09,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_leg_l",
+   "type": "capsule",
+   "size": [
+    0.06,
+    0.390008
+   ],
+   "pos": [
+    1.62,
+    0.1525,
+    0.47
+   ],
+   "quat_wxyz": [
+    -0.0,
+    1e-06,
+    0.999995,
+    -0.003205
+   ],
+   "rgba": [
+    0.16,
+    0.2,
+    0.32,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_shoe_l",
+   "type": "box",
+   "size": [
+    0.13,
+    0.05,
+    0.04
+   ],
+   "pos": [
+    1.57,
+    0.15,
+    0.04
+   ],
+   "quat_wxyz": [
+    1e-06,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "rgba": [
+    0.1,
+    0.1,
+    0.1,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_leg_r",
+   "type": "capsule",
+   "size": [
+    0.06,
+    0.390008
+   ],
+   "pos": [
+    1.62,
+    0.3475,
+    0.47
+   ],
+   "quat_wxyz": [
+    0.0,
+    1e-06,
+    0.999995,
+    0.003205
+   ],
+   "rgba": [
+    0.16,
+    0.2,
+    0.32,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_shoe_r",
+   "type": "box",
+   "size": [
+    0.13,
+    0.05,
+    0.04
+   ],
+   "pos": [
+    1.57,
+    0.35,
+    0.04
+   ],
+   "quat_wxyz": [
+    1e-06,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "rgba": [
+    0.1,
+    0.1,
+    0.1,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_hips",
+   "type": "capsule",
+   "size": [
+    0.13,
+    0.07
+   ],
+   "pos": [
+    1.62,
+    0.25,
+    0.92
+   ],
+   "quat_wxyz": [
+    1e-06,
+    1e-06,
+    0.707107,
+    0.707107
+   ],
+   "rgba": [
+    0.95,
+    0.95,
+    0.96,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_coat_skirt",
+   "type": "cylinder",
+   "size": [
+    0.17,
+    0.14
+   ],
+   "pos": [
+    1.62,
+    0.25,
+    0.86
+   ],
+   "quat_wxyz": [
+    1e-06,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "rgba": [
+    0.95,
+    0.95,
+    0.96,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_chest",
+   "type": "capsule",
+   "size": [
+    0.15,
+    0.06
+   ],
+   "pos": [
+    1.602542,
+    0.25,
+    1.028072
+   ],
+   "quat_wxyz": [
+    0.077626,
+    -0.077624,
+    0.702833,
+    0.702833
+   ],
+   "rgba": [
+    0.95,
+    0.95,
+    0.96,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_upper",
+   "type": "capsule",
+   "size": [
+    0.14,
+    0.08
+   ],
+   "pos": [
+    1.571989,
+    0.25,
+    1.164697
+   ],
+   "quat_wxyz": [
+    0.077626,
+    -0.077624,
+    0.702833,
+    0.702833
+   ],
+   "rgba": [
+    0.95,
+    0.95,
+    0.96,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_belly",
+   "type": "capsule",
+   "size": [
+    0.14,
+    0.08
+   ],
+   "pos": [
+    1.602542,
+    0.25,
+    1.028072
+   ],
+   "quat_wxyz": [
+    0.109778,
+    1e-06,
+    0.993956,
+    -0.0
+   ],
+   "rgba": [
+    0.95,
+    0.95,
+    0.96,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_neck",
+   "type": "capsule",
+   "size": [
+    0.045,
+    0.045
+   ],
+   "pos": [
+    1.538164,
+    0.25,
+    1.315962
+   ],
+   "quat_wxyz": [
+    0.109778,
+    1e-06,
+    0.993956,
+    -0.0
+   ],
+   "rgba": [
+    0.8,
+    0.62,
+    0.5,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_head",
+   "type": "ellipsoid",
+   "size": [
+    0.085,
+    0.075,
+    0.105
+   ],
+   "pos": [
+    1.510885,
+    0.25,
+    1.437949
+   ],
+   "quat_wxyz": [
+    1e-06,
+    -0.109778,
+    0.0,
+    0.993956
+   ],
+   "rgba": [
+    0.8,
+    0.62,
+    0.5,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_hair",
+   "type": "ellipsoid",
+   "size": [
+    0.09,
+    0.08,
+    0.075
+   ],
+   "pos": [
+    1.513867,
+    0.25,
+    1.479603
+   ],
+   "quat_wxyz": [
+    1e-06,
+    -0.109778,
+    0.0,
+    0.993956
+   ],
+   "rgba": [
+    0.18,
+    0.12,
+    0.08,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_glasses",
+   "type": "box",
+   "size": [
+    0.004,
+    0.065,
+    0.016
+   ],
+   "pos": [
+    1.427267,
+    0.250001,
+    1.431546
+   ],
+   "quat_wxyz": [
+    1e-06,
+    -0.109778,
+    0.0,
+    0.993956
+   ],
+   "rgba": [
+    0.7,
+    0.8,
+    0.9,
+    0.6
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_mask",
+   "type": "ellipsoid",
+   "size": [
+    0.03,
+    0.06,
+    0.04
+   ],
+   "pos": [
+    1.457272,
+    0.25,
+    1.379848
+   ],
+   "quat_wxyz": [
+    1e-06,
+    -0.109778,
+    0.0,
+    0.993956
+   ],
+   "rgba": [
+    0.55,
+    0.75,
+    0.85,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_left_upperarm",
+   "type": "capsule",
+   "size": [
+    0.05,
+    0.14
+   ],
+   "pos": [
+    1.489608,
+    0.014657,
+    1.095807
+   ],
+   "quat_wxyz": [
+    0.058126,
+    0.259866,
+    0.110296,
+    0.957562
+   ],
+   "rgba": [
+    0.95,
+    0.95,
+    0.96,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_left_forearm",
+   "type": "capsule",
+   "size": [
+    0.042,
+    0.11
+   ],
+   "pos": [
+    1.308363,
+    -0.005835,
+    0.973041
+   ],
+   "quat_wxyz": [
+    0.103889,
+    0.687134,
+    0.068927,
+    0.715754
+   ],
+   "rgba": [
+    0.95,
+    0.95,
+    0.96,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_left_glove",
+   "type": "capsule",
+   "size": [
+    0.04,
+    0.035
+   ],
+   "pos": [
+    1.153679,
+    0.001001,
+    0.965881
+   ],
+   "quat_wxyz": [
+    0.103889,
+    0.687134,
+    0.068927,
+    0.715754
+   ],
+   "rgba": [
+    0.35,
+    0.45,
+    0.85,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_right_upperarm",
+   "type": "capsule",
+   "size": [
+    0.05,
+    0.14
+   ],
+   "pos": [
+    1.508366,
+    0.488587,
+    1.086985
+   ],
+   "quat_wxyz": [
+    -0.049695,
+    0.187385,
+    -0.114342,
+    0.974342
+   ],
+   "rgba": [
+    0.95,
+    0.95,
+    0.96,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_right_forearm",
+   "type": "capsule",
+   "size": [
+    0.042,
+    0.11
+   ],
+   "pos": [
+    1.345827,
+    0.510991,
+    0.960731
+   ],
+   "quat_wxyz": [
+    -0.105578,
+    0.704811,
+    -0.066311,
+    0.698354
+   ],
+   "rgba": [
+    0.95,
+    0.95,
+    0.96,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_right_glove",
+   "type": "capsule",
+   "size": [
+    0.04,
+    0.035
+   ],
+   "pos": [
+    1.191073,
+    0.502279,
+    0.96109
+   ],
+   "quat_wxyz": [
+    -0.105578,
+    0.704811,
+    -0.066311,
+    0.698354
+   ],
+   "rgba": [
+    0.35,
+    0.45,
+    0.85,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_pipette",
+   "type": "capsule",
+   "size": [
+    0.012,
+    0.08
+   ],
+   "pos": [
+    1.136476,
+    0.494369,
+    0.980625
+   ],
+   "quat_wxyz": [
+    -0.105578,
+    0.704811,
+    -0.066311,
+    0.698354
+   ],
+   "rgba": [
+    0.92,
+    0.92,
+    0.88,
+    1.0
+   ],
+   "collides": false
+  },
+  {
+   "name": "tech_pipette_tip",
+   "type": "cylinder",
+   "size": [
+    0.004,
+    0.03
+   ],
+   "pos": [
+    1.02665,
+    0.488186,
+    0.980879
+   ],
+   "quat_wxyz": [
+    -0.105578,
+    0.704811,
+    -0.066311,
+    0.698354
+   ],
+   "rgba": [
+    0.95,
+    0.95,
+    0.95,
+    0.7
+   ],
+   "collides": false
+  },
+  {
+   "name": "top_left_housing",
+   "type": "box",
+   "size": [
+    0.045,
+    0.0125,
+    0.013
+   ],
+   "pos": [
+    -0.192502,
+    0.282296,
+    1.335868
+   ],
+   "quat_wxyz": [
+    0.539162,
+    0.344934,
+    -0.414058,
+    -0.64721
+   ],
+   "rgba": [
+    0.08,
+    0.08,
+    0.09,
+    1.0
+   ],
+   "collides": false
+  }
+ ],
+ "randomisation": {
+  "bottle_xy": "+-0.03 m",
+  "bottle_yaw": "uniform: turns the label",
+  "cap": "seated, turned to match the bottle"
+ },
+ "success": {
+  "cap_rise": 0.08,
+  "cap_off_axis": 0.04,
+  "rule": "the cap is off the neck: its frame at least 0.08 m above its seated height or 0.04 m from the neck axis, and the bottle still upright (tilt < 20 deg)",
+  "check_every_s": 0.1,
+  "hold_s": 0.5
+ },
+ "prompt": "Unscrew the cap from the formalin bottle and lift it off."
+}

@@ -12,3 +12,5 @@ assets/scenes/measured_room/photos/
 archive/
 # The spec PDF is a non-public document: keep it out of the repository.
 EHSBench Environment Spec*.pdf
+
+assets/robots/b601/usd/

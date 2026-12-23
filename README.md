@@ -88,3 +88,5 @@ the robot. The task is to open the tube and lift up the cap.
 | Cap lift | 0.1 | graded 0–1 |
 | Most without success | 0.50 | |
 | Success: cap off | 1.00 | replaces the partial credit |
+
+The [single-arm B601 examples](examples/b601/README.md) include the DM and RS pickup regressions and the 250 mL bottle task.
