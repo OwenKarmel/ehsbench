@@ -96,6 +96,7 @@ def arm_articulation_cfg(arm: str, spec: dict, usd_path: str) -> ArticulationCfg
             stiffness=sum(j["actuator"]["kp"] for j in driven),
             damping=sum(drive_damping(j) for j in driven),
             effort_limit_sim=sum(max(abs(v) for v in j["actuator"]["force_range"]) for j in driven),
+            velocity_limit_sim=joint["actuator"]["max_speed"],
             armature=joint.get("armature", 0.0),
         )
     ready = dict(zip(robot.JOINTS, list(rig.HOME_Q[arm]) + [robot.GRIPPER_CLOSED]))

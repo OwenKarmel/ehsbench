@@ -31,7 +31,7 @@ def _digest(*parts: bytes | str) -> str:
     return digest.hexdigest()[:12]
 
 
-def robot_usd(mjcf: Path, cache: Path = CACHE) -> Path:
+def robot_usd(mjcf: Path, cache: Path = CACHE, *, pads: bool = False) -> Path:
     """Cache the import and the B601-RS constraint layer separately."""
     from isaaclab.sim.converters import MjcfConverter, MjcfConverterCfg
     from pxr import Usd
@@ -46,9 +46,15 @@ def robot_usd(mjcf: Path, cache: Path = CACHE) -> Path:
         cfg = MjcfConverterCfg(asset_path=str(mjcf), usd_dir=str(output), fix_base=True, force_usd_conversion=True,
                                make_instanceable=False)
         usd = Path(MjcfConverter(cfg).usd_path)
-    configured = usd.with_name(f"{mjcf.stem}_{_digest(Path(b601rs.__file__).read_bytes())}.usda")
+    parts = [Path(b601rs.__file__).read_bytes()]
+    if pads:
+        from . import tight_cap
+        parts.append(Path(tight_cap.__file__).read_bytes())
+    configured = usd.with_name(f"{mjcf.stem}_{_digest(*parts)}.usda")
     if not configured.exists():
         stage = Usd.Stage.Open(str(usd))
+        if pads:
+            tight_cap.add_pads(stage)
         b601rs.configure(stage)
         # The relative payloads stay valid next to the untouched converter output.
         stage.GetRootLayer().Export(str(configured))

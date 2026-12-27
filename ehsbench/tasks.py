@@ -10,9 +10,8 @@ the table (pick_place: move it to the other taped section). A seed fixes the epi
 is in, where the racks (or the bottle, or the taped sections) are on the table, and which way the vessel's label
 faces. Everything is in the table frame of ehsbench.rig.
 
-This module is the environment's side of a task, like an Isaac Lab Arena task's success term: whether the episode
-succeeded, measured from the simulation. The partial-credit scoring ladders of the spec are the harness's (MrRobo:
-mrrobo.reward and mrrobo.embodiments.ehsbench_ladder), as the DROID tasks' are.
+This module defines success. ehsbench.scoring combines it with measured partial progress.
+
 
     python -m ehsbench.tasks                 # the catalog
     python -m ehsbench.tasks lift_tube 3     # one episode's layout
@@ -23,7 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -33,8 +32,7 @@ from . import geometry as geo
 CAPABILITIES = ("lift", "pick_place", "open")
 
 LIFT_HEIGHT = 0.15
-"""lift succeeds once the vessel's origin (its bottom) is this far above where it started. The spec's scoring
-table says 15 cm (its description says 10 cm off the rack): the scoring table is used."""
+"""lift succeeds once the vessel's origin (its bottom) is this far above where it started."""
 CAP_OFF_RISE = 0.015
 """open succeeds once the cap is this far above its seated height on the vessel's axis ..."""
 CAP_OFF_RADIAL = 0.02
@@ -68,6 +66,9 @@ class TaskSpec:
     label: tuple[str, ...] = ("PBS 1x", "11/27/26")
     """Lines written on the vessel's masking-tape label."""
 
+    seal_torque_nm: float = 0.0
+    """Peak extra resistance at the seated position. Tight tasks also use silicone pads."""
+
     @property
     def stand(self) -> str:
         """Where the vessel starts: in a rack (tubes) or on the table (bottles)."""
@@ -98,6 +99,13 @@ TASKS: dict[str, TaskSpec] = {t.id: t for t in (
              "Unscrew the cap of the 200 mL bottle and lift the cap off.", 240.0,
              liquid="colored", fill_ml=120.0, label=("PBS 10x", "12/03/26")),
 )}
+
+for _base in ("open_tube", "open_bottle"):
+    _original = TASKS[_base]
+    TASKS[_base + "_tight"] = replace(
+        _original, id=_base + "_tight", seal_torque_nm=0.35,
+        instruction=_original.instruction.replace("the cap of ", "the tight cap of ", 1),
+    )
 
 LIQUID_RGBA = {"clear": (0.92, 0.95, 1.0, 0.25), "colored": (0.12, 0.35, 0.90, 0.65)}
 """Linear RGB and the liquid's visual opacity."""
@@ -196,7 +204,7 @@ def _square_corners(p: Placement, half: float) -> np.ndarray:
 def sample_layout(task: str | TaskSpec, seed: int) -> Layout:
     """The layout of episode ``seed`` of ``task``: the same seed always gives the same layout."""
     spec = TASKS[task] if isinstance(task, str) else task
-    rng = np.random.default_rng([abs(hash_name(spec.id)), int(seed)])
+    rng = np.random.default_rng([abs(hash_name(spec.id.removesuffix("_tight"))), int(seed)])
     label_yaw = _uniform(rng, (-math.pi, math.pi))
     if spec.vessel == "tube_50ml":
         z = geo.RACK_FLOOR

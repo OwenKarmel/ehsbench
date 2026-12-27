@@ -298,3 +298,54 @@ tools/realtime/docker.sh --test-kernels
 ```
 
 The contact test runs 1,024 pairs through both the pinned PhysX source and the accelerated kernel. It compares every emitted point, normal, separation, triangle index, manifold count and transform. Fixtures include identical depths, coincident points, sparse masks, curved surfaces, partial warps, the 8,192-triangle boundary and larger inputs. The projection test compares 24,576 stable radix passes with the SDK. The joint test compares 4,096 trees with different branch lengths, joint couplings and fixed links against the general mimic solver. It also checks 2,245 packed batch scans, including malformed widths, and 4,096 velocity averages with up to 64 slabs. The contact checks compare 4,096 stationary contact solves over eight successive iterations, reject 4,096 unsupported inputs, and exercise 265 shared memory layouts including spills. The graph test sends order-sensitive CUDA kernels through the real launch interceptor with changing arguments, partition counts and an unexpected launch. Repeat these checks and the fresh-process trajectory comparison when changing the compiler, GPU or adapter.
+
+### Quest reward checklist
+
+The follower publishes the [EHSBench episode score](../../README.md#episode-scoring) on
+every status update. The panel shows the current total, progress bars and earned points
+out of the available credit for each row. The success row replaces partial credit with
+1.00. Turning the cap back can reduce the score. Reset starts a fresh checklist.
+
+### Tight cap validation
+
+The [tight cap variants](../../README.md#tight-cap-variants) are available through the normal
+`--task` option. In the Arena Python environment with EHSBench on the module path, run
+
+```bash
+python -m tools.realtime.check_tight_cap --task open_bottle_tight
+python -m tools.realtime.check_tight_cap --task open_tube_tight
+```
+
+The test checks material bindings on all four pads, places the cap at known points along
+the helix and applies opposite torques to the vessel and cap for one 240 Hz step. It
+checks that small loads hold, larger ones slip, and a reset restores the seal. The
+applied test loads bypass the robot and exercise the seal independently of grasp quality.
+
+Both tight variants keep the original 240 Hz physics, 30 Hz control in simulation time
+and 192 solver position iterations. The extra D6 joint takes the simulation outside
+the accelerated contact solver’s supported cases on this setup. This slows
+wall-clock playback. Reducing iterations to 48 improved speed but the bottle slipped
+during the scripted opening test. At 20 iterations the fingers penetrated the bottle.
+Check sustained grips as well as single-step probes before reducing solver precision.
+
+The following seed 0 results use the two-arm scene and one 1/240 s impulse per load.
+Each test starts from rest. Values are relative rotation during that step. Thread
+contact and object inertia also influence the measured angles. These measurements
+check the transition from holding to slipping and do not estimate real cap torque.
+
+| Opening angle | Applied torque (N·m) | Bottle motion | Tube motion |
+| ---: | ---: | ---: | ---: |
+| 0° | 0.30 | <0.01° | <0.01° |
+| 0° | 0.37 | 0.58° | 0.34° |
+| 2° | 0.22 | <0.01° | <0.01° |
+| 2° | 0.28 | 1.65° | 0.98° |
+| 4° | 0.07 | <0.01° | <0.01° |
+| 4° | 0.14 | 5.74° | 3.47° |
+| 8° | 0.02 | 10.01° | 6.02° |
+| Reseated | 0.20 | <0.01° | <0.01° |
+
+The headless scripted demos on seed 0 completed both tasks on this machine. The bottle
+scored 1.00 after 2,112 control steps and the tube scored 1.00 after 3,022. The measured
+wall-clock rates were 6.0 and 5.9 steps/s respectively, about one fifth of real time,
+without rendering or streaming. Deactivating the unseated brake did not restore the
+accelerated path during these runs.

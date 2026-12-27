@@ -13,6 +13,7 @@ cache="$(realpath "$cache")"
 args=(--rm --shm-size=4g --no-healthcheck
     "${integration_mounts[@]}" -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache"
     -w /work/ehsbench -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/work/isaac-sim-accelerator:/work/isaac-camera-streams:/work/ehsbench
+    -e ISAAC_ACCELERATOR_CROSS_ARM -e ISAAC_ACCELERATOR_SEAL
     -e EHSBENCH_DISABLE_VIEWPORT -e EHSBENCH_PHYSX -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID
     -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}")
 if [[ ${1:-} == --build ]]; then
@@ -32,6 +33,7 @@ fi
 if [[ ${1:-} == --test-kernels ]]; then
     exec docker run "${args[@]}" --entrypoint /bin/bash "$image" -ec '
         .cache/realtime/test-correlation
+        .cache/realtime/test-patches
         .cache/realtime/test-projections
         .cache/realtime/test-tree
         tools/realtime/run.sh .cache/realtime/test-partitions
@@ -48,6 +50,15 @@ module=ehsbench.arena.benchmark
 if [[ ${1:-} == --lab-task ]]; then
     shift
     module=ehsbench.arena.benchmark_lab
+elif [[ ${1:-} == --reset-series ]]; then
+    shift
+    module=ehsbench.arena.reset_series
+elif [[ ${1:-} == --repeat-force-views ]]; then
+    shift
+    module=tools.realtime.repeat_force_views
+elif [[ ${1:-} == --trace-tight-cap ]]; then
+    shift
+    module=tools.realtime.trace_tight_cap
 fi
 cmd=("${prefix[@]}" /bin/bash -c 'exec "$ISAACLAB_PATH/isaaclab.sh" -p -m "$@"' bash "$module")
 if [[ $module == ehsbench.arena.benchmark_lab && ${#prefix[@]} -gt 0 ]]; then

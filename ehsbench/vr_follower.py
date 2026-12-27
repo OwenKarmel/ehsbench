@@ -34,14 +34,14 @@ from __future__ import annotations
 import argparse
 import importlib
 import importlib.util
-import math
 import sys
 import time
 
 import numpy as np
 
-from . import geometry, rig, robot
-from .tasks import TASKS, cap_relative, lifted, success
+from . import rig, robot
+from .tasks import TASKS, lifted
+from .scoring import ScoreReader
 
 DEFAULT_CAMERA_HZ = 30.0
 DEFAULT_POLICY = "ehsbench.vr_oracle:make_policy"   # MrRobo's EHSBench oracle
@@ -93,7 +93,7 @@ def make_backend_class():
     from vr_leader_bench.ros.follower import Backend
 
     class _Backend(Backend):
-        tasks = tuple((spec.id, f"{spec.capability.replace('_', ' ')} {spec.variant}".capitalize())
+        tasks = tuple((spec.id, f"Tight {spec.variant}" if spec.seal_torque_nm else spec.id.replace("_", " ").capitalize())
                       for spec in TASKS.values())
 
         def __init__(self, task: str, arm: str, *, liquid=None, headless=True, cameras=rig.CAMERAS, camera_hz=DEFAULT_CAMERA_HZ,
@@ -159,7 +159,7 @@ def make_backend_class():
             self.env = EHSBenchEnv(task, liquid=self.liquid, headless=self.headless, cameras=native, app=app)
             self.control_dt = self.env.control_dt
             self.time_limit = self.spec.episode_length_s
-            self._cap_yaw = None  # reset establishes the seated orientation for opening tasks
+            self._scores = None
             self.policy = None   # made for the env it drives
             self._stage = None   # Isaac's own scene for the spectator view, read from the new stage on first use
 
@@ -251,8 +251,7 @@ def make_backend_class():
                 self._worker.reset()
             self._previous_state = None
             self._state = self.env.reset(seed)
-            self._cap_yaw = cap_relative(self._state, self.spec.vessel)[2] if self.spec.capability == "open" else None
-            self._cap_turn = 0.0
+            self._scores = ScoreReader(self.env, self._state)
             self._capture_step, self._last_frame_step = 0, -1
             self._poses = None
             if self._worker is None and self.cameras:
@@ -296,6 +295,13 @@ def make_backend_class():
         def rig(self) -> dict:
             return rig_message(self.arms, self.env.home)
 
+        def velocity_limits(self):
+            from . import robot
+
+            speeds = [float(self.env.arms[side].cfg.actuators[name].velocity_limit_sim)
+                      for side in self.arms for name in robot.JOINTS]
+            return dict(zip(self.joint_names, speeds, strict=True))
+
         def joint_targets(self) -> np.ndarray:
             return self._arm_joints(self._action)
 
@@ -312,11 +318,7 @@ def make_backend_class():
             self._previous_state = self._state
             self._state = result.state
             self._record_pose()
-            if self._cap_yaw is not None:
-                # Release takes more than one turn. Unwrap at every control step, including backtracking.
-                _, _, yaw = cap_relative(self._state, self.spec.vessel)
-                self._cap_turn += math.remainder(yaw - self._cap_yaw, math.tau)
-                self._cap_yaw = yaw
+            self._scores.read(result)
             if result.done:
                 self._ended = True
                 self._won = result.success
@@ -337,17 +339,22 @@ def make_backend_class():
                                          self.env.control_dt, self.env.arms[arm].cfg.actuators))
             return {"source": "isaac", "arms": arms}
 
+        def scoring(self):
+            return self._scores.score.as_dict() if self._scores else None
+
+        def reward_checklist(self):
+            return self._scores.score.rows() if self._scores else []
+
         def metrics(self) -> dict[str, float]:
-            if self._cap_yaw is None:
+            if not self._scores or self.spec.capability != "open":
                 return {}
-            fraction = self._cap_turn / (math.tau * geometry.RELEASE_TURNS)
-            return {"unscrewed": 1.0 if self._won else min(1.0, max(0.0, fraction))}
+            return {"unscrewed": self._scores.score.progress["turn"]}
 
         def sim_time(self) -> float:
             return self._t
 
         def check(self) -> bool:
-            return self._won or success(self._state, self.env.layout, self.spec)
+            return bool(self._scores and self._scores.score.success)
 
         def hint(self) -> list[str]:
             if self._demo:

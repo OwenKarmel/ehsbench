@@ -2,7 +2,7 @@
 
 Like Arena's own tasks (LiftObjectTask, PickAndPlaceTask), success is a CompletionCriteria whose predicate is the
 task's success term, ehsbench.tasks.success, evaluated on the simulator's state each control step; Arena turns it
-into the ``success`` termination. The partial-credit ladders are the harness's (MrRobo), not the task's.
+into the ``success`` termination. ehsbench.scoring uses this result to finalize the episode score.
 """
 
 from __future__ import annotations

@@ -105,7 +105,7 @@ def backend(monkeypatch):
     return vr_follower.make_backend_class()("lift_tube", "right", cameras=(), policy=f"{__name__}:make_policy")
 
 
-@pytest.mark.parametrize("task", ["open_tube", "open_bottle"])
+@pytest.mark.parametrize("task", [key for key, spec in TASKS.items() if spec.capability == "open"])
 @pytest.mark.parametrize("mode", ["teleop", "demo"])
 def test_unscrewing_tracks_the_cap_relative_to_the_vessel(backend, monkeypatch, task, mode):
     from scipy.spatial.transform import Rotation
@@ -225,6 +225,7 @@ def test_switching_task_rebuilds_the_scene_in_the_same_app(backend):
     assert backend.task == "open_bottle" and backend.policy is None   # a new policy for the new env
     assert backend.time_limit == TASKS["open_bottle"].episode_length_s
     assert [task for task, _ in backend.tasks] == list(TASKS)
+    assert len(set(dict(backend.tasks).values())) == len(TASKS)
 
 
 def test_task_switch_releases_the_old_environment_before_allocating_the_next(backend, monkeypatch):
@@ -391,6 +392,7 @@ def test_passive_feedback_uses_applied_target_and_contact_pair(backend):
     arm = feedback["arms"][0]
     assert arm["contacts"]["cap"] == [1.25, 1.75]
     assert arm["joints"][0]["effort"] == 10
+    assert [j["scale"] for j in arm["joints"]] == [11, 11, 11, 5, 5, 5, 36]
     grip = arm["joints"][6]
     assert grip["target"] == .003
     assert grip["velocity"] == pytest.approx(.001 / env.control_dt)
@@ -398,3 +400,40 @@ def test_passive_feedback_uses_applied_target_and_contact_pair(backend):
     np.testing.assert_array_equal(env.targets, before)
     backend.reset(1)
     assert backend.feedback() is None
+
+
+def test_velocity_limits_use_live_actuator_settings_in_wire_order(backend):
+    from ehsbench import robot
+
+    drives = {name: SimpleNamespace(velocity_limit_sim=speed)
+              for name, speed in zip(robot.JOINTS, [.1, .2, .3, .4, .5, .6, .008349])}
+    backend.env.arms = {"right": SimpleNamespace(cfg=SimpleNamespace(actuators=drives))}
+    assert backend.velocity_limits() == dict(zip(backend.joint_names, [.1, .2, .3, .4, .5, .6, .008349]))
+    drives["joint2"].velocity_limit_sim = .125
+    assert backend.velocity_limits()["joint2"] == .125
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_task_reward_checklist_weights_contacts_and_reset(backend, task):
+    backend.select_task(task)
+    backend.reset(0)
+    rows = backend.reward_checklist()
+    assert sum(r["credit"] for r in rows[:-1]) == pytest.approx(.5)
+    assert rows[-1]["credit"] == 1
+    assert all(row["progress"] == 0 for row in rows[:-1])
+    state = backend._state
+    target = "cap" if task.startswith("open") else "vessel"
+    arm = state.arms["left"]
+    arm.pinch_pos = state.objects[target].pos.copy()
+    arm.contacts[target] = (2., 0.)
+    for _ in range(12):
+        backend._scores.read(arena_env.StepResult(state, False, False, False))
+    assert backend.reward_checklist()[2]["progress"] == 0
+    arm.contacts[target] = (2., 2.)
+    for _ in range(10):
+        backend._scores.read(arena_env.StepResult(state, False, False, False))
+    assert all(r["progress"] == 1 for r in backend.reward_checklist()[:3])
+    backend._scores.read(arena_env.StepResult(state, True, True, False))
+    assert backend.reward_checklist()[-1]["progress"] == 1
+    backend.reset(1)
+    assert all(r["progress"] == 0 for r in backend.reward_checklist()[:-1])

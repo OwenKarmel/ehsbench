@@ -5,7 +5,7 @@
     python -m ehsbench.arena.run --task lift_tube --seeds 0 --actions plan.npy     # replay joint targets (T x 14)
 
 Writes ``<out>/<task>_seed<k>_<camera>.png`` and ``<out>/<task>.jsonl`` (one line per seed: layout, success,
-the final object poses). Policies, oracles and scoring are the harness's (MrRobo).
+the final object poses). EHSBench supplies scoring. MrRobo supplies policies and oracles.
 """
 
 from __future__ import annotations
@@ -92,6 +92,7 @@ def main(argv=None) -> int:
             record = {"task": args.task, "seed": seed, "layout": env.layout.to_json(),
                       "success": bool(result.success) if result else False, "sim_s": round(env.t, 2),
                       "wall_s": round(time.time() - started, 1)}
+            record["scoring"] = env.scorer.score.as_dict()
             state = result.state if result else env.state()
             record["objects"] = {k: {"pos": v.pos.round(4).tolist(), "tilt_deg": round(v.tilt_deg(), 2)}
                                  for k, v in state.objects.items()}

@@ -96,6 +96,7 @@ source "$root/tools/realtime/runtime-cache.sh"
 exec docker run --rm --init "${name[@]}" "${runtime_mounts[@]}" --gpus all --shm-size=4g --no-healthcheck --network "$network" \
     "${integration_mounts[@]}" -v "$root:/work/ehsbench:ro" -v "$cache:/work/ehsbench/.cache" \
     -v "$vrlb:/work/vrlb:ro" -v "$mrrobo:/opt/mrrobo:ro" -w /tmp \
+    -e ISAAC_ACCELERATOR_CROSS_ARM -e ISAAC_ACCELERATOR_SEAL \
     -e EHSBENCH_DISABLE_VIEWPORT -e EHSBENCH_PHYSX -e EHSBENCH_RENDER_GPU -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID \
     -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}" \
     -e CAMERA_HZ -e STREAM_FPS -e JPEG_QUALITY -e JPEG_MBPS -e VR_INPUT_HZ -e VR_EYE_SIZE -e VR_BROWSER_CPUS \

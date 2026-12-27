@@ -199,3 +199,85 @@ def test_rack_wells_cache_is_local_and_refreshes_on_edit(tmp_path, monkeypatch):
     task.write_text(json.dumps({"rack": data}, indent=2))
     assert not np.array_equal(geo.rack_wells_local()[0], expected[0])
     np.testing.assert_array_equal(geo.rack_wells_local()[1:], expected[1:])
+
+
+# Episode scores use the same synthetic poses as the success predicates above.
+@pytest.mark.parametrize("task", ["open_tube", "open_bottle"])
+def test_turn_wrap_reversal_and_peak_rise(task):
+    from ehsbench.scoring import EpisodeScorer
+
+    spec, layout = TASKS[task], sample_layout(task, 0)
+    scorer = EpisodeScorer(task, layout, _state(spec, layout))
+    initial = scorer.score
+    for angle in (2., 4., 6., 8.):
+        snapshot = scorer.update(_state(spec, layout, cap_yaw=angle, cap_rise=.0075))
+    assert snapshot.progress["turn"] == pytest.approx(min(1., 8 / (math.tau * geo.RELEASE_TURNS)))
+    for angle in (6., 4., 2., 0.):
+        scorer.update(_state(spec, layout, cap_yaw=angle))
+    assert initial.total == 0
+    assert scorer.score.total == pytest.approx(.05)
+    assert snapshot.total > scorer.score.total
+    won = scorer.update(_state(spec, layout, cap_rise=.02))
+    assert won.success and won.total == 1 and won.partial <= .5
+
+
+@pytest.mark.parametrize("task", ["pick_place_tube", "pick_place_bottle"])
+def test_transport_and_release(task):
+    from ehsbench.scoring import EpisodeScorer
+
+    spec, layout = TASKS[task], sample_layout(task, 0)
+    scorer = EpisodeScorer(task, layout, _state(spec, layout))
+    goal = layout.destination_wells()[0] if spec.variant == "tube" else layout.squares["destination"].xy
+    held = scorer.update(_state(spec, layout, (*goal, .12), touching=1.))
+    assert held.progress["lift"] == held.progress["transport"] == 1
+    assert held.progress["carry"] == 0
+    released = scorer.update(_state(spec, layout, (*goal, .12), speed=.2))
+    assert released.progress["carry"] == 1 and not released.success
+
+
+def test_contact_streak_per_hand_and_reach_retry():
+    from copy import deepcopy
+    from ehsbench.scoring import EpisodeScorer
+
+    spec, layout = TASKS["lift_tube"], sample_layout("lift_tube", 0)
+    state = _state(spec, layout)
+    state.arms["right"] = deepcopy(state.arms["left"])
+    scorer = EpisodeScorer(spec, layout, state)
+    for i in range(18):
+        for n, arm in enumerate(state.arms.values()):
+            arm.pinch_pos = state.objects["vessel"].pos
+            arm.contacts["vessel"] = (1., 1.) if i // 9 == n else (1., 0.)
+        assert scorer.update(state).progress["grasp"] == 0
+    assert scorer.update(state).progress["grasp"] == 1
+    assert scorer.score.progress["reach"] == 1
+    arm.contacts.clear()
+    arm.pinch_pos = np.zeros(3)
+    arm.gripper = .01
+    assert scorer.update(state).progress["reach"] == 0
+
+
+@pytest.mark.parametrize("won", [False, True])
+def test_arena_final_state_reward(monkeypatch, won):
+    from types import SimpleNamespace as NS
+    from ehsbench.arena import env
+    from ehsbench.scoring import EpisodeScorer, ScoreReader
+
+    monkeypatch.setattr(env, "_np", np.asarray)
+    spec, layout = TASKS["lift_tube"], sample_layout("lift_tube", 0)
+    initial = _state(spec, layout)
+    sim = env.EHSBenchEnv.__new__(env.EHSBenchEnv)
+    sim.scorer = EpisodeScorer(spec, layout, initial)
+    reader = ScoreReader(sim, initial)
+    sim.t, sim.control_dt, sim.realtime = 0., .01, None
+    sim.targets = np.zeros(14)
+    drives = {name: NS(velocity_limit_sim=1.) for name in env.robot.ARM_JOINTS}
+    sim.arms = {side: NS(cfg=NS(actuators=drives)) for side in rig.ARMS}
+    manager = NS(active_terms=["success"], get_term=lambda name: won)
+    sim.env = NS(unwrapped=NS(termination_manager=manager))
+    sim._step_physics = lambda *a, **kw: (None, None, won, not won, None)
+    height = .16 if won else .075
+    sim._pre_reset_state = _state(spec, layout, np.asarray(layout.vessel_pos) + (0, 0, height))
+    result = sim.step(np.zeros(14))
+    assert result.score == pytest.approx(1. if won else .05)
+    assert reader.read(result) == result.reward == result.score
+    assert reader.score is result.scoring

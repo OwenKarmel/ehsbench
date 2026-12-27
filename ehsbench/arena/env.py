@@ -4,6 +4,7 @@
     state = env.reset(seed=3)                          # the seed's layout, arms at rig.HOME_Q, settled
     result = env.step(action)                          # one 30 Hz control step; action: see ACTION below
     result.state, result.success, result.done          # tasks.SceneState (table frame), the task's success term
+    result.score, result.reward, result.scoring       # cumulative total, step delta and component snapshot
     env.images()                                       # {camera: RGB (480, 640, 3) uint8} for rig.CAMERAS
 
 ACTION (14): the left arm's robot.JOINTS (joint1..joint6 in rad, then the gripper joint7 as one finger's travel in
@@ -27,6 +28,7 @@ import numpy as np
 
 from .. import geometry as geo
 from .. import rig, robot
+from ..scoring import EpisodeScore, EpisodeScorer
 from ..tasks import TASKS, ArmState, BodyState, Layout, SceneState, TaskSpec, sample_layout, success
 
 PHYSICS_DT = 1.0 / float(os.environ.get("EHSBENCH_PHYSICS_HZ", "240"))
@@ -52,6 +54,13 @@ class StepResult:
     terminated: bool
     truncated: bool
     """The task's time limit ran out."""
+    scoring: EpisodeScore | None = None
+    reward: float = 0.0
+    """Change in score since the preceding control step."""
+
+    @property
+    def score(self) -> float:
+        return self.scoring.total if self.scoring is not None else float(self.success)
 
     @property
     def done(self) -> bool:
@@ -60,12 +69,13 @@ class StepResult:
 
 class EHSBenchEnv:
     def __init__(self, task: str | TaskSpec, *, liquid: str | None = None, headless: bool = True,
-                 cameras: bool = True, device: str = "cuda:0", app=None):
+                 cameras: bool = True, device: str = "cuda:0", app=None, contact_audit: bool = False):
         """``liquid``: none, clear or colored, instead of the task's own. ``app``: a running Isaac Sim app to reuse."""
         self.spec = TASKS[task] if isinstance(task, str) else task
         self.realtime = None
         self.liquid = liquid or self.spec.liquid
         self.cameras_on = cameras
+        self.contact_audit = contact_audit
         if app is None:
             from isaaclab.app import AppLauncher
 
@@ -104,11 +114,13 @@ class EHSBenchEnv:
         self.ik = {arm: rig.arm_ik(arm) for arm in rig.ARMS}
         names = list(robot.JOINTS) + [name for name, _ in robot.GRIPPER_MIMIC]
         self.joint_ids = {arm: list(art.find_joints(names, preserve_order=True)[0]) for arm, art in self.arms.items()}
-        gripper = next(j for j in self.drives["robot"]["joints"] if j["name"] == robot.GRIPPER_JOINT)
-        self.gripper_speed = gripper["actuator"]["max_speed"]
         self.home = home_action()
         self.targets = self.home.copy()
         self.gripper_applied = {arm: robot.GRIPPER_CLOSED for arm in rig.ARMS}
+        self.seal = None
+        if self.spec.seal_torque_nm:
+            from .tight_cap import Seal
+            self.seal = Seal(self)
         if directory := os.environ.get("EHSBENCH_REALTIME"):
             from .realtime import Realtime
 
@@ -145,7 +157,7 @@ class EHSBenchEnv:
         from .task import EHSBenchTask
 
         self.drives = drives = load_task_spec(robot.DRIVES_TASK)
-        usd = str(robot_usd(robot.MJCF))
+        usd = str(robot_usd(robot.MJCF, pads=bool(self.spec.seal_torque_nm)))
         embodiment = emb.BimanualB601RSEmbodiment(drives, usd)
         fixed_jaw, moving_jaw = drives["robot"]["jaw_bodies"]
         wrist = drives["cameras"]["wrist"]
@@ -163,6 +175,17 @@ class EHSBenchEnv:
 
         filters = ["{ENV_REGEX_NS}/vessel", "{ENV_REGEX_NS}/cap"]
         sensors = {}
+        if self.contact_audit:
+            # Separate views leave the two object filters used for control unchanged.
+            # Each view observes one body against the opposite arm.
+            from .contact_audit import CROSS_LINKS as names
+            if (fixed_jaw, moving_jaw) != names[-2:]:
+                raise ValueError("The contact audit requires B601-RS jaw bodies in fixed, moving order")
+            left = emb.body_prim_paths(usd, names, "left")
+            right = emb.body_prim_paths(usd, names, "right")
+            for name in names:
+                sensors[f"cross_{name}"] = ContactSensorCfg(
+                    prim_path=left[name], filter_prim_paths_expr=[right[other] for other in names])
         for arm in rig.ARMS:
             bodies = emb.body_prim_paths(usd, {fixed_jaw, moving_jaw, wrist["parent"]}, arm)
             for jaw, body in (("fixed", fixed_jaw), ("moving", moving_jaw)):
@@ -209,10 +232,14 @@ class EHSBenchEnv:
             bench = owner()
             if bench is None:
                 raise RuntimeError("EHSBench scene has already been released")
-            state = bench._read_state()
-            bench._pre_reset_state = state
-            return torch.tensor([success(state, bench.layout, bench.spec)], dtype=torch.bool, device=env.device)
+            # The streaming control path may already have read this
+            # terminal tick. Arena still records the success event itself.
+            if bench._success_snapshot is not None:
+                return bench._success_snapshot
+            return torch.tensor([bench._measure_success()], dtype=torch.bool, device=env.device)
 
+        self._success_snapshot = None
+        self._success_term = success_term
         task = EHSBenchTask(self.spec.id, task_scene_cfg, success_term, self.spec.episode_length_s + SETTLE_S,
                             self.spec.instruction)
         arena = IsaacLabArenaEnvironment(name=f"ehsbench_{self.spec.id}", embodiment=embodiment, scene=scene,
@@ -281,20 +308,52 @@ class EHSBenchEnv:
         self._write_joints(self.targets)
         for name, (pos, quat) in self._layout_poses(self.layout).items():
             self._write_pose(name, pos, quat)
+        if self.seal:
+            self.seal.reset()
         # The settle steps are control steps of the episode (Arena's progress tracker counts every one); the task's
         # time limit includes them (SETTLE_S).
         for _ in range(int(SETTLE_S * CONTROL_HZ)):
             self._step_physics(self.targets)
         self.t = 0.0
         self._pre_reset_state = None
-        return self.state()
+        initial = self.state()
+        self.scorer = EpisodeScorer(self.spec, self.layout, initial)
+        return initial
 
     def _step_physics(self, action: np.ndarray, *, control=False):
+        if self.seal is None:
+            return self._advance(action, control=control)
+        # Both Arena and the accelerated loop call sim.step once per physics substep.
+        sim = self.env.unwrapped.sim
+        step = sim.step
+        previous = vars(sim).get("step")
+
+        def advance(*args, **kwargs):
+            if self.realtime is None:
+                self.seal.update()
+            else:
+                self.realtime.update_seal(self.seal)
+            return step(*args, **kwargs)
+
+        sim.step = advance
+        try:
+            return self._advance(action, control=control)
+        except BaseException:
+            if self.realtime is not None:
+                self.realtime.finish_readback()
+            raise
+        finally:
+            if previous is None:
+                del sim.step
+            else:
+                sim.step = previous
+
+    def _advance(self, action: np.ndarray, *, control=False):
         import torch
 
         values = []
-        limit = self.gripper_speed * self.control_dt
         for i, arm in enumerate(rig.ARMS):
+            limit = self.arms[arm].cfg.actuators[robot.GRIPPER_JOINT].velocity_limit_sim * self.control_dt
             q = action[7 * i:7 * i + 7]
             grip = self.gripper_applied[arm] + float(np.clip(q[6] - self.gripper_applied[arm], -limit, limit))
             self.gripper_applied[arm] = grip
@@ -313,8 +372,14 @@ class EHSBenchEnv:
         """One control step toward the absolute joint targets ``action`` (ACTION, 14 values)."""
         action = np.asarray(action, float)
         assert action.shape == (ACTION_SIZE,), f"action must have {ACTION_SIZE} values, got {action.shape}"
-        self.targets = action.copy()
-        _, _, terminated, truncated, _ = self._step_physics(action, control=True)
+        # Slew the commanded position too, so the drive does not chase a distant VR target.
+        limit = np.array([[self.arms[side].cfg.actuators[name].velocity_limit_sim
+                           for name in robot.ARM_JOINTS] for side in rig.ARMS]) * self.control_dt
+        applied = self.targets.reshape(-1, 7)
+        requested = action.reshape(-1, 7)
+        applied[:, :6] += np.clip(requested[:, :6] - applied[:, :6], -limit, limit)
+        applied[:, 6] = requested[:, 6]
+        _, _, terminated, truncated, _ = self._step_physics(self.targets, control=True)
         self.t += self.control_dt
         terminated = bool(_np(terminated).reshape(-1)[0])
         truncated = bool(_np(truncated).reshape(-1)[0])
@@ -329,7 +394,9 @@ class EHSBenchEnv:
             state.t = self.t
         else:
             state = self._pre_reset_state if (terminated or truncated) and self._pre_reset_state else self.state()
-        return StepResult(state, won, terminated, truncated)
+        before = self.scorer.score.total
+        score = self.scorer.update(state, success=won)
+        return StepResult(state, won, terminated, truncated, score, score.total - before)
 
     # --- state ----------------------------------------------------------------------------------------------------
 
@@ -344,6 +411,12 @@ class EHSBenchEnv:
             matrix = _t(self.scene[f"{arm}_contact_{jaw}"].data.force_matrix_w)[0]   # (bodies, filters, 3)
             forces.append(matrix.norm(dim=-1).max(dim=0).values.cpu().numpy())
         return {name: (float(forces[0][k]), float(forces[1][k])) for k, name in enumerate(("vessel", "cap"))}
+
+    def _measure_success(self) -> bool:
+        """Evaluate the task once and keep the final visible state across autoreset."""
+        state = self._read_state()
+        self._pre_reset_state = state
+        return success(state, self.layout, self.spec)
 
     def _read_state(self) -> SceneState:
         if self.realtime is not None:

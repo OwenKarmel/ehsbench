@@ -21,7 +21,7 @@ colored liquid may be present in the tubes and dishes.
 ### 1. lift-tube
 
 There is a capped 50 mL centrifuge tube in a green plastic rack (5x5 grid of 25 tubes). The task is to lift the tube
-10 cm off the rack.
+until its bottom is at least 15 cm above its starting height.
 
 **Controls / variants**
 
@@ -38,7 +38,7 @@ There is a capped 50 mL centrifuge tube in a green plastic rack (5x5 grid of 25 
 | grasp (object between the finger pads) | 0.1 | yes/no |
 | Lift 15 cm | 0.1 | graded 0–1 |
 | Most without success | 0.50 | |
-| Success: object > 15 cm | 1.00 | replaces the partial credit |
+| Success at ≥ 15 cm of rise | 1.00 | replaces the partial credit |
 
 ### 2. pick-place-tube
 
@@ -86,6 +86,79 @@ the robot. The task is to open the tube and lift up the cap.
 | Cap lift | 0.1 | graded 0–1 |
 | Most without success | 0.50 | |
 | Success: cap off | 1.00 | replaces the partial credit |
+
+### Tight cap variants
+
+Choose **Tight tube** (`open_tube_tight`) or **Tight bottle** (`open_bottle_tight`)
+from the VR task menu. These have separate task IDs in MrRobo and in recordings. Use the
+same seed as `open_tube` or `open_bottle` to reproduce the starting layout. The 240 s
+limit, success test and opening credits are shared with the corresponding original task.
+
+Hold the vessel with one hand and turn the cap counterclockwise with the other. The
+[seal model](ehsbench/arena/tight_cap.py) resists motion between them. Turning the whole
+vessel leaves the seal tight. A PhysX twist drive with a zero speed target reacts against
+both objects. Its **maximum** resistance varies linearly between the points below.
+
+| Net opening angle | 0° | 1° | 2° | 3° | 5° | 8° and beyond |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Extra torque limit (N·m) | 0.35 | 0.32 | 0.25 | 0.15 | 0.05 | 0 |
+
+Thread collisions still determine cap travel and removal. The seal disengages if the
+cap centre moves 1.5 mm from its seated position in the vessel frame. Turning back
+toward the seated position restores resistance. The angle tracks multiple turns, so
+the seal stays loose on the second revolution.
+
+Both arms in these two tasks use 30 × 9 × 2 mm compliant silicone contact pads recessed
+into the rigid fingertips. The aperture stays at 0–100 mm. Pad static and dynamic friction
+are 1.6 and 1.2, with contact stiffness 50,000 N/m and damping 60 N·s/m. The other finger
+surfaces use 0.6. This models contact compliance without deforming the visual mesh.
+These parameters and the seal curve are estimates for simulation, pending physical
+measurements. The six original tasks retain their existing grippers and cap physics.
+
+## Episode scoring
+
+[EpisodeScorer](ehsbench/scoring.py) implements all three tables for both vessels. EHSBench
+starts at zero after settling and scores once per control step. Each component earns its
+weight times its progress (0–1). A timeout keeps the current partial score, up to 0.50.
+[Task success](ehsbench/tasks.py) sets the total to 1.00. The component breakdown remains
+available for analysis, even if the task succeeded before all boxes were checked.
+
+```python
+initial = env.reset(seed=3)
+result = env.step(action)
+total = result.score                 # cumulative episode score
+delta = result.reward                # total minus the previous total
+snapshot = result.scoring.as_dict()  # version, task, success, partial, total, progress, earned
+rows = result.scoring.rows()         # checklist with labels and maximum credits
+```
+
+Sum the step rewards or use the last total. Holding a pose earns no further reward once
+progress stops. Reversing a turn can give a negative reward. The final snapshot uses the
+state before Arena resets. For offline replay, initialize `EpisodeScorer(task_id, layout, initial)`
+and call `update(state)` in order for every control step, including the terminal step.
+The run and benchmark reports include the final `scoring` snapshot.
+
+### How progress is measured
+
+- **Reach** measures the pinch point's distance to the cylindrical envelope of the vessel
+  or cap. While closing or gripping with both pads, the closest approach relative to each
+  hand's starting distance wins for that step. Credit is logarithmic from zero at the
+  starting distance to full within 2 cm. The value persists until another qualifying step.
+- **Nearby** latches on two-pad contact or when closing within 2 cm with under 0.1 mm of
+  finger motion since the previous step and more than 0.5 mm of travel left before closure.
+  **Grasp** latches after ten consecutive steps with both pads of one hand each applying
+  more than 0.05 N to the same target. The target is the cap for opening and the vessel otherwise.
+- **Lift** uses the greatest rise of the vessel bottom relative to its starting height,
+  divided by 15 cm for lift tasks.
+- **Pick and place** credits lift once a two-pad hold clears one rack height for a tube
+  or 2 cm for a bottle. Transport credits reaching the destination while held after lift.
+  Carry measures distance at the latest loss of that hold after lift, using the same
+  logarithmic scale from the source to the nearest destination well or the usable taped square.
+- **Open** uses net unwrapped cap rotation relative to the vessel divided by the thread's
+  release rotation. Cap lift uses peak rise from the seated position divided by 15 mm.
+
+MrRobo reads the final snapshot for training and evaluation. The Quest and desktop checklists
+display the same snapshot live. Change weights and progress rules here in EHSBench.
 
 ## Real-time simulation and VR
 
