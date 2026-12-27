@@ -266,14 +266,14 @@
   ],
   "ready": [
    0.0,
-   1.7467,
-   1.5104,
-   -1.3345,
+   0.0,
+   0.0,
+   0.0,
    0.0,
    0.0
   ],
   "ready_perturbation": null,
-  "gripper_at_reset": 0.05,
+  "gripper_at_reset": 0.0,
   "tcp_site": {
    "body": "gripper_end",
    "pos": [

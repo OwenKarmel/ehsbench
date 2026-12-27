@@ -1,5 +1,9 @@
 # Real-time Isaac Sim control and validation
 
+See the [updated B601-RS measurements and file list](B601RS_RESULTS.md) for the coupled gripper, wrist stop and calibrated reset. Earlier performance results predate those changes.
+
+The [cross-arm replay guide](CROSS_CONTACTS.md) covers palm, fingertip and forearm impacts, loaded bottle turns, regrasping, cap slip, tight seals and the separate 2× timing check. Its stress commands are for simulation only.
+
 The [30 FPS camera results](VR_CAMERA_RESULTS.md) cover the six live manipulation tasks, ROS 2, stereo WebXR, hands moving under simulated controller input and tests under constrained bandwidth.
 
 Use the opt-in launchers from the repository root. The adapter targets one simulated environment in the pinned Arena image. EHSBench uses two B601-RS arms, 30 Hz control, eight 1/240 s physics steps per action, 192 position iterations and one velocity iteration. The DROID Harbor tasks use their own controller and physics settings. Neither benchmark drops physics steps to catch up.
@@ -41,11 +45,11 @@ export OMNI_KIT_ACCEPT_EULA=YES
 tools/realtime/docker.sh --scripted --pace --require-realtime
 ```
 
-With no task options this exercises both arms for 300 control ticks. The scripted command above must lift the tube on tick 286. Measured time excludes startup, reset and settling. Unpaced runs measure throughput. With `--pace` the benchmark sleeps when ahead and checks whether cumulative lag ever exceeds one control period. Averages above 1× can coexist with late ticks. The report estimates how much work would queue if new commands arrived at fixed intervals. Read `max_backlog_ms` for the worst delay and `backlog_tick` for the first tick with that delay, counting from one. A fast tick can catch up with earlier delays. It cannot bank time for future inputs. Use `max_lag_ms` in paced runs to see actual lateness including OS scheduling.
+With no task options this exercises both arms for 300 control ticks. The scripted command above replays the full fixture and must lift the tube on its final tick. Measured time excludes startup, reset and settling. Unpaced runs measure throughput. With `--pace` the benchmark sleeps when ahead and checks whether cumulative lag ever exceeds one control period. Averages above 1× can coexist with late ticks. The report estimates how much work would queue if new commands arrived at fixed intervals. Read `max_backlog_ms` for the worst delay and `backlog_tick` for the first tick with that delay, counting from one. A fast tick can catch up with earlier delays. It cannot bank time for future inputs. Use `max_lag_ms` in paced runs to see actual lateness including OS scheduling.
 
 ## Try the simulated robot in the headset
 
-Use the [camera setup and timing guide](VR_VIDEO.md) for camera-based operation, synthetic CPU tests and the stereo Chromium check. The container runs the WebXR server, the ROS 2 Jazzy leader and the simulated two-arm follower. Set `VRLB` to the matching spectator-enabled `vr-leader-bench` with independent video publication and per-image timestamps. Set `MRROBO` to the EHSBench policy checkout. The first use installs supplemental Python packages in the host cache. Run `tools/realtime/vr-docker.sh --prepare` to install those packages in advance.
+Use the [camera setup and timing guide](VR_VIDEO.md) for camera-based operation, synthetic CPU tests and the stereo Chromium check. The container runs the WebXR server, the ROS 2 Jazzy leader and the simulated two-arm follower. Set `VRLB` to the matching spectator-enabled `vr-leader-bench` with the `--require-follower` flag, independent video publication and per-image timestamps. Set `MRROBO` to the EHSBench policy checkout. The first use installs supplemental Python packages in the host cache. Run `tools/realtime/vr-docker.sh --prepare` to install those packages in advance.
 
 ```bash
 tools/realtime/vr-docker.sh --mode demo --task lift_tube
@@ -121,9 +125,42 @@ This splits the stage views from physics. The physics of one environment stays o
 
 To try the separate Kit renderer, check Kit’s GPU list against the PCI addresses first. If Kit assigns the second card index 1, use `--renderer isaac-worker --render-device 1 --rtx-cuda-pci 0000:82:00.0`. The worker requests that Kit device and checks the CUDA readback card by UUID. Try `--rtx-tiled` to share a render product across all four cameras. Follow the [camera placement checks](VR_VIDEO.md#operate-the-robot) and confirm both processes with `nvidia-smi`. The two-card path still needs hardware validation.
 
+## Check the B601-RS arms
+
+Reset uses the calibrated pose on both arms. All six angles and the gripper travel are zero. The downward
+pose in `robot.READY` is a secondary IK seed. The two roles are independent.
+
+The [Seeed B601-RS guide](https://github.com/Seeed-Studio/wiki-documents/blob/docusaurus-version/sites/en/docs/Robotics/Robot_Kits/reBot_Arm/B601_RS/reBot_Arm_B601_RS_isaacsim.md)
+documents a single motor and pinion. The [parts list](https://github.com/Seeed-Projects/reBot-DevArm/blob/main/hardware/reBot_B601_RS/README.md)
+specifies two racks. Isaac drives `joint7` in metres of travel per side, from zero to 50 mm. Each passive
+finger has a hard 1:1 PhysX mimic constraint to this coordinate. The axes point in opposite directions,
+so equal positive travel opens the jaws symmetrically. Contact on either side loads the same drive.
+The drive uses the combined stiffness, damping and force limits of the two former finger drives and
+keeps the task's motor speed limit. These gains are a simulation estimate.
+
+Self-contact is enabled between link 5 (green wrist cover) and link 2 (upper arm) on each arm. Four
+convex pieces describe the housing, plug and two lugs so the folded pose retains the actual clearance.
+Other same-arm pairs remain filtered. External contacts, including the table, other arm and labware,
+remain enabled. The scripted approach leaves room for the wrist. Operators can still press the real
+simulated stop with the controller. Rebuild the accelerator after updating these sources.
+
+Generate a two-arm press and release. This is an Isaac simulation test. Keep it separate from hardware.
+
+```bash
+python3 tools/realtime/check_b601rs.py --write-probe .cache/stop.npz
+tools/realtime/docker.sh --baseline --commands .cache/stop.npz --trace-forces --save .cache/stop-stock.npz
+tools/realtime/docker.sh --reference .cache/stop-stock.npz --save .cache/stop-fast.npz
+python3 tools/realtime/check_b601rs.py .cache/stop-stock.npz .cache/stop-fast.npz
+```
+
+The probe checks the reset, free opening, physical stop under load, release and return to rest.
+Run the same Python check on a task trajectory saved with `--physics-trace` or `--trace-forces` to
+measure jaw centering at 240 Hz. The lateral shift is half the difference between the two rack travels.
+The test checks each rack against the motor too, so a stuck pair of jaws cannot pass just by staying centered.
+
 ## Check physics against stock Isaac Sim
 
-The 7 KB `lift_tube.npz` fixture holds only the 286 joint commands recorded during a successful seed 0 scripted lift. Both runs simulate the grasp from reset. The fixture contains no object trajectory, sensor values or expected result.
+The `lift_tube.npz` fixture holds only the joint commands recorded during a successful seed 0 scripted lift. Both runs simulate the grasp from reset. The fixture contains no object trajectory, sensor values or expected result.
 
 ```bash
 tools/realtime/docker.sh --baseline --scripted --physics-trace --save .cache/lift-240.npz
@@ -202,7 +239,11 @@ The shared launcher supports Isaac Lab scripts that create their app with `AppLa
 
 ### Solver paths
 
-For two floating serial arms with optional terminal branches, the single-partition solver checks joint order, fixed links, parent links, velocity slots and slab order. It handles up to 14 links per arm and 20 batched rigid contact entries across both arms.
+For two floating serial arms with optional terminal branches, the single-partition solver checks joint order, fixed links, parent links, velocity slots and slab order. It handles up to 14 links per arm. After rebuilding, set `ISAAC_ACCELERATOR_CROSS_ARM=1` to enable collisions between the two articulations. Set `ISAAC_ACCELERATOR_SEAL=1` for the feedback checkout's supported seal drive and compliant contact rows. Either flag raises the limit across both arms from 20 to 64 contact endpoints. A cross-arm contact consumes two. Unsupported layouts use the existing fallback.
+
+When the accelerated backend and either flag are active, the live state reader tries to group the joint, object and jaw reads into six calls. It verifies body and filter order and uses the individual views for a different layout. For the ordinary single success predicate, a pending control tick updates the Arena step counters directly. Episode boundaries, custom trackers, and positive transitions use the Arena progress path. The stock benchmark always uses the original reader and tracker.
+
+The tight variant reads the two ordered object poses before each brake update. It waits for the copy into a reusable host buffer, then passes an independent snapshot to the observer. During contact audits it compares that snapshot with both original Isaac reads before applying the brake. An incomplete pair uses the original views. The drive still updates at the physics rate.
 
 For one fixed-base articulation the adapter checks the entire tree, joint types, coupled joints, limits, static contacts and dynamic contact chains. Supported trees have up to 32 links, limited single-axis joints, no self constraints or tendons and a single active solver island. Up to 16 partitions and 64 slabs are supported. The solver accepts up to 256 moving articulation patches and 448 rigid pairs, subject to a combined limit of 896 moving rigid endpoints. A parallel scan maps packed batches to pairs and rejects invalid widths or counts before the solver touches velocities. Every input must have one predecessor and every chain must terminate in the correct averaging slot. Seven warps process the rigid pairs and average the velocities while the first warp solves internal joints. The tree and rigid contact lanes synchronize through the last partition that includes an arm contact. Later rigid partitions wait only for the other rigid warps. When the tree has no moving contacts, the rigid warps can also apply gravity independently.
 
@@ -239,9 +280,13 @@ For the six-axis arms the wrapper also enables a host helper for forward and inv
 
 The accelerator distributes triangle tests across GPU threads and preserves contact ordering. After each transform update, a separate CUDA stream computes mesh contact candidates from a snapshot. The live collision step checks the pair, transforms and geometry before using the candidates. A mismatch invokes the original collision routine.
 
-The adapter checks the constraint layout before combining intermediate TGS position iterations. PhysX retains the first and last position iterations, velocity solve and final writeback. See the solver counters above for the path used on each workload.
+The adapter checks the constraint layout before combining TGS position iterations. With both contact switches off, PhysX retains the first and last position iterations. With either switch on, the adapter may also combine those iterations after validating the entire first dispatch sequence. PhysX handles the velocity solve and final writeback in both modes. See the solver counters above for the path used on each workload.
 
 When EHSBench launches Kit, the mode sets `/persistent/physics/numThreads=0` for the single GPU scene. If you supply an existing app, pass that setting at launch for comparable timing. Arena evaluates task progress once per control tick and handles episode boundaries. The fast path skips repeated writes of unchanged implicit actuator targets and unused training bookkeeping.
+
+With either contact switch enabled, a single-scene control step can set both arms' position targets together and read the state from ordered PhysX views. The adapter checks prim paths, joint order and jaw filters and falls back to the individual views for a different layout. When CUDA graph capture is available, only the tensor operations that pack the state run in the graph. New buffers or spectator links invalidate it. Each tick still reads fresh physics data and copies a separate snapshot to the host.
+
+For the standard one-step success predicate, the control loop checks Arena's current runner, progress index and episode counters. It evaluates the same task function on the live state and lets Arena record success using that snapshot. Timeouts, resets, changed predicates and more complex progress rules stay with Arena.
 
 Validation applies to the tested trajectories and hardware. For new scenes or control inputs, repeat the stock comparison before relying on the results. See [the PhysX license](LICENSE-PhysX.txt) for the upstream code adapted here.
 
@@ -249,7 +294,9 @@ Validation applies to the tested trajectories and hardware. For new scenes or co
 
 The solver keeps the running impulse in registers while visiting a serial arm in the original order. Each joint's position error uses the same delta motions, computed in parallel before the serial solve. Fixed links have dedicated slots in the shared array. During a solve the per-arm shortcut for drive-only joints requires zero static, viscous and legacy friction, zero accumulated friction and no static contacts on any non-root link. All dynamic contacts, passive motion limits and mount constraints still run. Other arms keep the general friction and static contact evaluation.
 
-For up to 16 convex-mesh pairs, each uncached pair gets a block. At 128 or more candidates, a stable prefix sum compacts the triangles with contacts into up to 8,192 shared indices. Each patch starts at PhysX's deepest remaining triangle. A tie goes to the earliest warp lane and then to the earliest triangle within that lane. The block classifies triangles in parallel. Each patch has its own warp for reduction, with the same 32-triangle boundaries and retained contact lanes as the SDK. Unsupported counts and overflow use the original warp routine before any manifold is written. Cached manifolds remain untouched.
+At a joint with zero stored limit impulses, the solver uses outward-rounded travel bounds to check whether either stop is reachable. If either stop could engage or the speed could exceed its limit, the solver evaluates the full limit equations. On small grasps, four CUDA lanes check the normal rows for each of up to eight endpoints. One lane applies the resulting impulses in the original order. Larger grasps keep the same row order and use the wider contact path.
+
+For up to 16 convex-mesh pairs, each uncached pair gets a block. At 128 or more candidates, a stable prefix sum compacts the triangles with contacts into up to 8,192 shared indices. Each patch starts at PhysX's deepest remaining triangle. A tie goes to the earliest warp lane and then to the earliest triangle within that lane. The block classifies triangles in parallel. Dense patches use four warps each. One loads groups of 32 triangles. The other three test consecutive reductions from the same retained contacts, discarding later results as soon as an earlier group changes those contacts. This preserves the SDK group boundaries and reduction order. Unsupported counts and overflow use the original warp routine before any manifold is written. Cached manifolds remain untouched.
 
 For mesh-mesh contacts the adapter packs each warp's retained contacts into disjoint ranges in parallel. The prefix sum keeps warp and lane order and puts the previous batch's points first.
 
@@ -262,4 +309,4 @@ tools/realtime/docker.sh --build --with-tests
 tools/realtime/docker.sh --test-kernels
 ```
 
-The contact test runs 1,024 pairs through both the pinned PhysX source and the accelerated kernel. It compares every emitted point, normal, separation, triangle index, manifold count and transform. Fixtures include identical depths, coincident points, sparse masks, curved surfaces, partial warps, the 8,192-triangle boundary and larger inputs. The projection test compares 24,576 stable radix passes with the SDK. The joint test compares 4,096 trees with different branch lengths, joint couplings and fixed links against the general mimic solver. It also checks 2,245 packed batch scans, including malformed widths, and 4,096 velocity averages with up to 64 slabs. The contact checks compare 4,096 stationary contact solves over eight successive iterations, reject 4,096 unsupported inputs, and exercise 265 shared memory layouts including spills. The graph test sends order-sensitive CUDA kernels through the real launch interceptor with changing arguments, partition counts and an unexpected launch. Repeat these checks and the fresh-process trajectory comparison when changing the compiler, GPU or adapter.
+The contact test compares 262,144 contact selections and 2,560 convex–mesh pairs against the pinned PhysX source. It compares every emitted point, normal, separation, triangle index, manifold count and transform. Fixtures include identical depths, coincident points, sparse masks, curved surfaces, partial warps, the 8,192-triangle boundary and larger inputs. The projection test compares 24,576 stable radix passes and 6,144 full sorts with the SDK. The joint test compares 4,096 trees with different branch lengths, joint couplings and fixed links against the general mimic solver. It also checks 2,245 packed batch scans, including malformed widths, and 4,096 velocity averages with up to 64 slabs. The contact checks compare 4,096 stationary contact solves over eight successive iterations, reject 4,096 unsupported inputs, and exercise 265 shared memory layouts including spills. The seal test compares both bodies’ velocities and the brake impulse after 65,536 drive updates. The joint drive test covers 262,144 combinations of position limits, speed limits and accumulated impulses, including one-ULP changes at the travel bounds. The grasp test compares 73,728 parallel activity checks with eight and sixteen columns and 36,864 cached solves with the SDK, including both compliant spring models and partially filled warps. The graph test sends order-sensitive CUDA kernels through the real launch interceptor with changing arguments, partition counts and an unexpected launch. Repeat these checks and the fresh-process trajectory comparison when changing the compiler, GPU or adapter.

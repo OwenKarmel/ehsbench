@@ -1,5 +1,7 @@
 # Four-camera VR results
 
+See the [updated B601-RS measurements and file list](B601RS_RESULTS.md) for the coupled gripper, wrist stop and calibrated reset. Earlier performance results predate those changes.
+
 These measurements used one RTX 5060 with 8 GB, a Ryzen 7 5700X, Ubuntu 24.04 and
 `isaaclab_arena:a72262a0f1` on December 16, 2026. See [the camera guide](VR_VIDEO.md)
 for the launch commands and [simulation validation](RESULTS.md) for the underlying accelerator.

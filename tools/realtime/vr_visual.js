@@ -7,7 +7,7 @@
   const ctx = canvas.getContext('2d', {willReadFrequently: true});
   const result = {observations: []};
   const correction = [0, 0];
-  const hold = 5.65;  // Above the tube. The prerecorded hand stops here until aligned.
+  const hold = 6.90;  // Above the tube. The prerecorded hand stops here until aligned.
   let released = null;
   let next = 0;
   let confirmed = 0;
@@ -44,7 +44,7 @@
     if (target.draw || !(Math.abs(target.imageAt - capture) < .1)) return;
     const center = centroid(target.texture.image);
     if (!center) return;
-    const x = center[0] - 361.2, y = center[1] - 213;
+    const x = center[0] - 358.4, y = center[1] - 336.6;
     const error = Math.hypot(x, y);
     const sample = {sequence: frame.sequence, center, error, correction: [...correction],
                     ageMs: frame.confirmed - capture};
@@ -58,9 +58,9 @@
     }
     confirmed = 0;
     // Negative inverse of the local image Jacobian, mm per pixel. A 4 mm
-    // positive input on each axis moved the cap by (-15.4, 11.3) and
-    // (13.8, 13.4) pixels respectively in separate calibration moves.
-    const move = [.148*x - .152*y, -.125*x - .170*y];
+    // positive input on each axis moved the cap by (-14.2, 11.3) and
+    // (12.9, 13.0) pixels respectively in separate calibration moves.
+    const move = [.158*x - .157*y, -.137*x - .172*y];
     const gain = Math.min(.9, 4 / Math.hypot(...move));
     for (let i = 0; i < 2; ++i) {
       correction[i] = Math.max(-10, Math.min(10, correction[i] + gain * move[i]));

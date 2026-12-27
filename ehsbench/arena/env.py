@@ -60,12 +60,13 @@ class StepResult:
 
 class EHSBenchEnv:
     def __init__(self, task: str | TaskSpec, *, liquid: str | None = None, headless: bool = True,
-                 cameras: bool = True, device: str = "cuda:0", app=None):
+                 cameras: bool = True, device: str = "cuda:0", app=None, contact_audit: bool = False):
         """``liquid``: none, clear or colored, instead of the task's own. ``app``: a running Isaac Sim app to reuse."""
         self.spec = TASKS[task] if isinstance(task, str) else task
         self.realtime = None
         self.liquid = liquid or self.spec.liquid
         self.cameras_on = cameras
+        self.contact_audit = contact_audit
         if app is None:
             from isaaclab.app import AppLauncher
 
@@ -108,7 +109,7 @@ class EHSBenchEnv:
         self.gripper_speed = gripper["actuator"]["max_speed"]
         self.home = home_action()
         self.targets = self.home.copy()
-        self.gripper_applied = {arm: robot.GRIPPER_OPEN for arm in rig.ARMS}
+        self.gripper_applied = {arm: robot.GRIPPER_CLOSED for arm in rig.ARMS}
         if directory := os.environ.get("EHSBENCH_REALTIME"):
             from .realtime import Realtime
 
@@ -163,6 +164,17 @@ class EHSBenchEnv:
 
         filters = ["{ENV_REGEX_NS}/vessel", "{ENV_REGEX_NS}/cap"]
         sensors = {}
+        if self.contact_audit:
+            # Separate views leave the two object filters used for control unchanged.
+            # Each view observes one body against the opposite arm.
+            from .contact_audit import CROSS_LINKS as names
+            if (fixed_jaw, moving_jaw) != names[-2:]:
+                raise ValueError("The contact audit requires B601-RS jaw bodies in fixed, moving order")
+            left = emb.body_prim_paths(usd, names, "left")
+            right = emb.body_prim_paths(usd, names, "right")
+            for name in names:
+                sensors[f"cross_{name}"] = ContactSensorCfg(
+                    prim_path=left[name], filter_prim_paths_expr=[right[other] for other in names])
         for arm in rig.ARMS:
             bodies = emb.body_prim_paths(usd, {fixed_jaw, moving_jaw, wrist["parent"]}, arm)
             for jaw, body in (("fixed", fixed_jaw), ("moving", moving_jaw)):
@@ -209,10 +221,14 @@ class EHSBenchEnv:
             bench = owner()
             if bench is None:
                 raise RuntimeError("EHSBench scene has already been released")
-            state = bench._read_state()
-            bench._pre_reset_state = state
-            return torch.tensor([success(state, bench.layout, bench.spec)], dtype=torch.bool, device=env.device)
+            # The streaming control path may already have read this
+            # terminal tick. Arena still records the success event itself.
+            if bench._success_snapshot is not None:
+                return bench._success_snapshot
+            return torch.tensor([bench._measure_success()], dtype=torch.bool, device=env.device)
 
+        self._success_snapshot = None
+        self._success_term = success_term
         task = EHSBenchTask(self.spec.id, task_scene_cfg, success_term, self.spec.episode_length_s + SETTLE_S,
                             self.spec.instruction)
         arena = IsaacLabArenaEnvironment(name=f"ehsbench_{self.spec.id}", embodiment=embodiment, scene=scene,
@@ -270,14 +286,14 @@ class EHSBenchEnv:
 
     def reset(self, seed: int = 0, layout: Layout | None = None) -> SceneState:
         """Start episode ``seed``: its layout (tasks.sample_layout, or ``layout``), both arms at rig.HOME_Q with the grippers
-        open, every object at rest."""
+        closed, every object at rest."""
         import torch
 
         self.layout = layout or sample_layout(self.spec, seed)
         with torch.inference_mode():
             self.env.reset()
         self.targets = self.home.copy()
-        self.gripper_applied = {arm: robot.GRIPPER_OPEN for arm in rig.ARMS}
+        self.gripper_applied = {arm: robot.GRIPPER_CLOSED for arm in rig.ARMS}
         self._write_joints(self.targets)
         for name, (pos, quat) in self._layout_poses(self.layout).items():
             self._write_pose(name, pos, quat)
@@ -345,6 +361,12 @@ class EHSBenchEnv:
             forces.append(matrix.norm(dim=-1).max(dim=0).values.cpu().numpy())
         return {name: (float(forces[0][k]), float(forces[1][k])) for k, name in enumerate(("vessel", "cap"))}
 
+    def _measure_success(self) -> bool:
+        """Evaluate the task once and keep the final visible state across autoreset."""
+        state = self._read_state()
+        self._pre_reset_state = state
+        return success(state, self.layout, self.spec)
+
     def _read_state(self) -> SceneState:
         if self.realtime is not None:
             return self.realtime.read(self)
@@ -406,8 +428,8 @@ def _prop(name: str) -> tuple[float, float]:
 
 
 def home_action() -> np.ndarray:
-    """Both arms at rig.HOME_Q with the grippers open: where every episode starts."""
-    return np.concatenate([np.append(rig.HOME_Q[arm], robot.GRIPPER_OPEN) for arm in rig.ARMS])
+    """Both arms at rig.HOME_Q with the grippers closed."""
+    return np.concatenate([np.append(rig.HOME_Q[arm], robot.GRIPPER_CLOSED) for arm in rig.ARMS])
 
 
 def arm_slice(arm: str) -> slice:

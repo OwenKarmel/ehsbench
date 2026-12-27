@@ -30,7 +30,7 @@ from .. import rig, robot
 from ..paths import ASSETS
 
 DRIVEN = tuple(robot.JOINTS) + tuple(name for name, _ in robot.GRIPPER_MIMIC)
-"""The joints each arm's action drives, in order: robot.JOINTS, then the mimic fingers."""
+"""Native action order. Only robot.JOINTS have drives. The two final slides are passive."""
 
 
 def arm_prim(arm: str) -> str:
@@ -83,19 +83,23 @@ def arm_articulation_cfg(arm: str, spec: dict, usd_path: str) -> ArticulationCfg
     """One B601-RS, fixed base at its mount on the table, with the drives task.json gives."""
     mount = rig.MOUNTS[arm]
     joints = {joint["name"]: joint for joint in spec["robot"]["joints"]}
+    racks = [joints[name] for name, _ in robot.GRIPPER_MIMIC]
     actuators = {}
     for name in DRIVEN:
         joint = joints[name]
-        actuator = joint["actuator"]
+        # Both rack forces act on the same travel coordinate. Preserve the sum
+        # of their stiffness, damping and force limits on one pinion drive.
+        # Keep passive joints in Lab's native layout (nine targets per arm).
+        driven = racks if name == robot.GRIPPER_JOINT else [joint] if name in robot.ARM_JOINTS else []
         actuators[name] = ImplicitActuatorCfg(
             joint_names_expr=[name],
-            stiffness=actuator["kp"],
-            damping=drive_damping(joint),
-            effort_limit_sim=max(abs(v) for v in actuator["force_range"]),
+            stiffness=sum(j["actuator"]["kp"] for j in driven),
+            damping=sum(drive_damping(j) for j in driven),
+            effort_limit_sim=sum(max(abs(v) for v in j["actuator"]["force_range"]) for j in driven),
             armature=joint.get("armature", 0.0),
         )
-    ready = dict(zip(robot.JOINTS, list(rig.HOME_Q[arm]) + [robot.GRIPPER_OPEN]))
-    ready.update({name: factor * robot.GRIPPER_OPEN for name, factor in robot.GRIPPER_MIMIC})
+    ready = dict(zip(robot.JOINTS, list(rig.HOME_Q[arm]) + [robot.GRIPPER_CLOSED]))
+    ready.update({name: factor * robot.GRIPPER_CLOSED for name, factor in robot.GRIPPER_MIMIC})
     return ArticulationCfg(
         prim_path=arm_prim(arm),
         spawn=sim_utils.UsdFileCfg(
@@ -103,7 +107,7 @@ def arm_articulation_cfg(arm: str, spec: dict, usd_path: str) -> ArticulationCfg
             activate_contact_sensors=True,
             rigid_props=PhysxRigidBodyCfg(disable_gravity=not ARM_GRAVITY, max_depenetration_velocity=1.0),
             articulation_props=[PhysxArticulationCfg(
-                enabled_self_collisions=False, solver_position_iteration_count=SOLVER_ITERATIONS,
+                enabled_self_collisions=True, solver_position_iteration_count=SOLVER_ITERATIONS,
                 solver_velocity_iteration_count=1)],
         ),
         init_state=ArticulationCfg.InitialStateCfg(pos=mount.base_xyz, rot=xyzw(mount.base_quat_wxyz),
@@ -144,7 +148,7 @@ class BimanualB601RSEmbodiment(EmbodimentBase):
     """Two B601-RS arms (``left_arm``, ``right_arm``: rig.MOUNTS), fixed bases, absolute joint-position control.
 
     Action (18): for the left arm then the right, robot.JOINTS (joint1..joint6 rad, joint7 the gripper in m), then
-    the two mimic fingers (robot.GRIPPER_MIMIC), which EHSBenchEnv sets to follow joint7. Two independent
+    the two passive fingers (robot.GRIPPER_MIMIC) mechanically coupled to joint7 in PhysX. Two independent
     articulation roots, as Arena allows for bimanual embodiments.
     """
 

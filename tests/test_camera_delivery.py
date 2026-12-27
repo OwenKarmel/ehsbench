@@ -149,6 +149,9 @@ def test_docker_check_uses_isolated_network_external_cache_and_named_browser_tar
                VR_CONTAINER_NAME="vr-probe")
     args = ["--check", "lift", "--camera-hz", "24", "--stream-fps", "20", "--jpeg-quality", "82"]
     command = [str(launchers / "vr-docker.sh"), *args]
+    stale = subprocess.run(command, env=env, capture_output=True, text=True)
+    assert stale.returncode == 2 and "--require-follower" in stale.stderr and not stale.stdout
+    (tmp_path / "v/vr_leader_bench/ros/leader.py").write_text('parser.add_argument("--require-follower")')
     result = subprocess.run(command, check=True, env=env, capture_output=True, text=True).stdout.splitlines()
     assert result[result.index("--network") + 1] == "bridge" and "--publish" not in result
     assert result[result.index("--name") + 1] == "vr-probe"

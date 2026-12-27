@@ -32,18 +32,27 @@ def _digest(*parts: bytes | str) -> str:
 
 
 def robot_usd(mjcf: Path, cache: Path = CACHE) -> Path:
-    """The robot's MJCF converted to USD (fixed base), converting on first use."""
+    """Cache the import and the B601-RS constraint layer separately."""
     from isaaclab.sim.converters import MjcfConverter, MjcfConverterCfg
+    from pxr import Usd
+
+    from . import b601rs
 
     sources = sorted(mjcf.parent.iterdir())
     key = _digest(*(path.name + str(path.stat().st_size) + str(path.stat().st_mtime_ns) for path in sources if path.is_file()))
     output = cache / f"{mjcf.stem}_{key}"
     usd = output / mjcf.stem / f"{mjcf.stem}.usda"
-    if usd.exists():
-        return usd
-    cfg = MjcfConverterCfg(asset_path=str(mjcf), usd_dir=str(output), fix_base=True, force_usd_conversion=True,
-                           make_instanceable=False)
-    return Path(MjcfConverter(cfg).usd_path)
+    if not usd.exists():
+        cfg = MjcfConverterCfg(asset_path=str(mjcf), usd_dir=str(output), fix_base=True, force_usd_conversion=True,
+                               make_instanceable=False)
+        usd = Path(MjcfConverter(cfg).usd_path)
+    configured = usd.with_name(f"{mjcf.stem}_{_digest(Path(b601rs.__file__).read_bytes())}.usda")
+    if not configured.exists():
+        stage = Usd.Stage.Open(str(usd))
+        b601rs.configure(stage)
+        # The relative payloads stay valid next to the untouched converter output.
+        stage.GetRootLayer().Export(str(configured))
+    return configured
 
 
 def task_usds(task: str, cache: Path = CACHE) -> dict[str, Path]:

@@ -27,6 +27,7 @@ GRIPPER_MIMIC = (("joint_left", 1.0), ("joint_right", 1.0))
 JOINTS = ARM_JOINTS + (GRIPPER_JOINT,)
 """The action's joints, in order; the mimic fingers follow ``GRIPPER_JOINT``."""
 
+# Secondary IK seed, independent of the calibrated reset pose in rig.HOME_Q.
 # Finger pads 0.30 m in front of the base and 0.12 m above it, pointing straight down, fingers closing along y.
 READY = np.array([0.0, 1.7467, 1.5104, -1.3345, 0.0, 0.0])
 GRIPPER_OPEN = 0.05
@@ -34,3 +35,13 @@ GRIPPER_CLOSED = 0.0
 
 MJCF = ASSETS / "robots" / "b601rs" / "b601rs.xml"
 DRIVES_TASK = "b601rs_pickup"
+
+
+def minimum_elbow(wrist_pitch: float, wrist_roll: float) -> float:
+    """Planning clearance in radians for joint3 against the green wrist stop.
+
+    Conservative piecewise-linear fit to the link2/link5 collision meshes
+    over the scripted approach range. PhysX enforces the actual stop.
+    """
+    flex = -wrist_pitch
+    return min(0.50 * flex, 0.33 * flex + 0.045) + min(0.023, 0.09 * abs(wrist_roll))

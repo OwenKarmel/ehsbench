@@ -105,6 +105,56 @@ def backend(monkeypatch):
     return vr_follower.make_backend_class()("lift_tube", "right", cameras=(), policy=f"{__name__}:make_policy")
 
 
+@pytest.mark.parametrize("task", ["open_tube", "open_bottle"])
+@pytest.mark.parametrize("mode", ["teleop", "demo"])
+def test_unscrewing_tracks_the_cap_relative_to_the_vessel(backend, monkeypatch, task, mode):
+    from scipy.spatial.transform import Rotation
+
+    from ehsbench import geometry
+
+    backend.select_task(task)
+    assert backend.time_limit == 240.0
+    # Start with a small settling offset. Spin and tilt the entire assembly while the cap
+    # turns past the yaw wrap, reverses briefly, then continues beyond a full turn.
+    fractions = (0, 0, -.05, .25, .55, .35, .65, .95, 1.1)
+
+    def state(i):
+        pose = backend.env._state(backend.env.home)
+        vessel = Rotation.from_euler("zy", [i * .6, .4])
+        yaw = .08 + fractions[i] * 2 * np.pi * geometry.RELEASE_TURNS
+        pose.objects["vessel"].quat = vessel.as_quat()
+        height = geometry.VESSELS[backend.spec.vessel].seated_cap_z + geometry.threads.PITCH * yaw / (2 * np.pi)
+        pose.objects["cap"].pos = pose.objects["vessel"].pos + vessel.apply([0, 0, height])
+        pose.objects["cap"].quat = (vessel * Rotation.from_euler("z", yaw)).as_quat()
+        return pose
+
+    steps = iter(range(1, len(fractions)))
+
+    def step(action):
+        return arena_env.StepResult(state(next(steps)), success=False, terminated=False, truncated=False)
+
+    monkeypatch.setattr(backend.env, "reset", lambda seed: state(0))
+    monkeypatch.setattr(backend.env, "step", step)
+    backend.reset(0)
+    assert backend.metrics() == {"unscrewed": 0.0}
+    if mode == "demo":
+        backend.start_demo()
+    for fraction in fractions[1:]:
+        if mode == "demo":
+            backend.demo_step()
+        else:
+            backend.step(backend.joint_targets())
+        assert backend.metrics()["unscrewed"] == pytest.approx(np.clip(fraction, 0, 1))
+    assert not backend.check()  # Reaching 100% doesn't finish the task until the cap is lifted off.
+
+    backend.reset(1)
+    assert backend.metrics() == {"unscrewed": 0.0}
+    backend.select_task("lift_tube")
+    assert backend.metrics() == {}
+    backend.reset(2)
+    assert backend.metrics() == {} and backend.time_limit == 60.0
+
+
 def test_the_demo_plays_the_policy_on_both_arms(backend):
     assert backend.has_demo
     backend.reset(3)
@@ -119,6 +169,38 @@ def test_the_demo_plays_the_policy_on_both_arms(backend):
     assert backend.check()   # the stand-in env succeeds on its fifth step
     backend.reset(4)
     assert "Scripted policy" not in " ".join(backend.hint())   # teleop again: no policy on the board
+
+
+def test_all_tasks_reset_both_targets_feedback_and_leader_to_closed_rest(monkeypatch):
+    from vr_leader_bench.robots import get_robot
+    from vr_leader_bench.ros.leader import LeaderConfig, VirtualLeader, rig_layouts
+
+    from ehsbench import vr_follower
+
+    monkeypatch.setattr(arena_env, "EHSBenchEnv", FakeEnv)
+    backend = vr_follower.make_backend_class()("lift_tube", "both", cameras=(), policy=f"{__name__}:make_policy")
+    rest = np.zeros(14)
+    leader = VirtualLeader(LeaderConfig(robot="b601rs"), rig_layouts(backend.rig(), get_robot("b601rs")))
+    moved = np.tile([.45, .25, .6, -.85, .1, .2, .04], 2)
+    for seed, task in enumerate(TASKS):
+        if backend.task != task:
+            backend.select_task(task)
+        backend.reset(seed)
+        backend.start_demo()
+        backend.demo_step()
+        assert backend.joint_positions()[0] > 0
+        backend.reset(seed + 1)
+        np.testing.assert_array_equal(backend.joint_targets(), rest)
+        np.testing.assert_array_equal(backend.joint_positions(), rest)
+        assert leader.snap_to(moved)
+        backend.step(leader.joint_command())
+        np.testing.assert_allclose(backend.joint_positions(), moved)
+        backend.reset(seed + 2)
+        leader.go_home()
+        np.testing.assert_array_equal(leader.joint_command(), rest)
+        assert leader.snap_to(backend.joint_positions())
+        np.testing.assert_array_equal(leader.joint_command(), rest)
+        np.testing.assert_array_equal(backend.joint_targets(), rest)
 
 
 def test_a_policy_that_will_not_load_is_reported_not_fatal(monkeypatch):

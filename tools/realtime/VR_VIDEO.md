@@ -11,13 +11,13 @@ states. The camera worker never advances the simulator.
 ## Check video without starting Isaac
 
 Run the following from the EHSBench root in the pinned Arena image setup. Point `VRLB` at the VR checkout
-that contains `vr_leader_bench/ros/video.py`. The benchmark runs on a private Docker loopback with no GPU access.
+that includes `--require-follower` and `vr_leader_bench/ros/video.py`. The benchmark runs on a private Docker loopback with no GPU access.
 Initial setup downloads supplemental packages. Browser preparation downloads Playwright and Chromium into the cache
 and needs the host's Ubuntu x86-64 `libnss3` and `libnspr4` packages.
 
 ```bash
-export VRLB="$HOME/vr-leader-vr30"
-export MRROBO="$HOME/MrRobo-realtime"
+export VRLB="$HOME/vr-leader-live"
+export MRROBO="$HOME/MrRobo-live"
 tools/realtime/vr-docker.sh --video-bench --seconds 12 --input-hz 90 --jpeg-quality 80 --check
 tools/realtime/vr-docker.sh --prepare-browser
 VR_BROWSER_CPUS=4,5,6,7 tools/realtime/vr-docker.sh --video-bench \
@@ -206,7 +206,10 @@ connect, check `adb -d reverse --list` and the headset's USB authorization.
 Point a controller at **MENU** low on the left and pull the trigger. Choose lift,
 pick and place, or open for either the tube or the bottle. Loading a new task
 rebuilds the scene and pauses video for several seconds. **Next demo** changes
-the layout of the current task. **Teleoperate** hands control to the operator.
+the layout of the current task. **Teleoperate** resets both arms to zero with the jaws closed. Wait for the starting pose before
+squeezing. If a grip was held through the change, release it first. Squeeze the grip to engage that arm,
+then push the stick forward to open the gripper or back to close it. Losing feedback releases both arms.
+Fresh feedback and a new grip press are required before motion resumes.
 
 When finished, exit VR and close the SSH tunnel with Ctrl+C. Remove the USB
 mapping you created with `adb -d reverse --remove tcp:8442`. Closing the tunnel
