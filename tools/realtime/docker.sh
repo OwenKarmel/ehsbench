@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Run from the Linux host using the Arena image used for the replay tests.
+# Check the shared GPU calendar and reserve the GPU before running a simulation.
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+image="${ARENA_IMAGE:-isaaclab_arena:a72262a0f1}"
+mkdir -p "$root/.cache"
+args=(--rm --gpus all --shm-size=4g --no-healthcheck
+    -v "$root:/work/ehsbench:ro" -v "$root/.cache:/work/ehsbench/.cache"
+    -w /work/ehsbench -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/work/ehsbench
+    -e NVIDIA_DRIVER_CAPABILITIES=all -e CUDA_DEVICE_ORDER=PCI_BUS_ID
+    -e CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}")
+if [[ ${1:-} == --build ]]; then
+    shift
+    exec docker run "${args[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp --entrypoint python \
+        "$image" tools/realtime/build.py --cache .cache/realtime-build "$@"
+fi
+cmd=(tools/realtime/run.sh /bin/bash)
+if [[ ${1:-} == --baseline ]]; then
+    shift
+    cmd=(/bin/bash)
+fi
+exec docker run "${args[@]}" --entrypoint "${cmd[0]}" \
+    -e OPENBLAS_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e OMP_NUM_THREADS=1 \
+    -e OMNI_KIT_ACCEPT_EULA -e OMNI_KIT_ALLOW_ROOT=1 -e OMNI_KIT_DISABLE_CREDENTIALS=1 \
+    -e OMNICLIENT_NOHUB=1 -e PYTHONUNBUFFERED=1 "$image" \
+    "${cmd[@]:1}" \
+    -c 'exec "$ISAACLAB_PATH/isaaclab.sh" -p -m ehsbench.arena.benchmark "$@"' bash "$@"

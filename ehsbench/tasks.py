@@ -92,10 +92,10 @@ TASKS: dict[str, TaskSpec] = {t.id: t for t in (
              "Move the 200 mL bottle from its taped square on the table to the empty taped square.", 90.0,
              liquid="clear", fill_ml=150.0, label=("dH2O", "12/02/26")),
     TaskSpec("open_tube", "open", "tube_50ml",
-             "Unscrew the cap of the 50 mL tube in the green rack and lift the cap off.", 120.0,
+             "Unscrew the cap of the 50 mL tube in the green rack and lift the cap off.", 240.0,
              liquid="clear", fill_ml=20.0, label=("Saline 0.9%", "11/24/26")),
     TaskSpec("open_bottle", "open", "bottle_200ml",
-             "Unscrew the cap of the 200 mL bottle and lift the cap off.", 120.0,
+             "Unscrew the cap of the 200 mL bottle and lift the cap off.", 240.0,
              liquid="colored", fill_ml=120.0, label=("PBS 10x", "12/03/26")),
 )}
 

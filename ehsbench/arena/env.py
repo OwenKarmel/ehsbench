@@ -62,6 +62,7 @@ class EHSBenchEnv:
                  cameras: bool = True, device: str = "cuda:0", app=None):
         """``liquid``: none, clear or colored, instead of the task's own. ``app``: a running Isaac Sim app to reuse."""
         self.spec = TASKS[task] if isinstance(task, str) else task
+        self.realtime = None
         self.liquid = liquid or self.spec.liquid
         self.cameras_on = cameras
         if app is None:
@@ -71,6 +72,10 @@ class EHSBenchEnv:
             visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
             if visible.isdigit():   # render on the pinned GPU only
                 kit_args = [f"--/renderer/activeGpu={visible}", "--/renderer/multiGpu/enabled=false"]
+            if os.environ.get("EHSBENCH_REALTIME"):
+                # One GPU scene has little CPU physics work. Run it on the
+                # submitting thread to avoid a worker handoff on every fetch.
+                kit_args.append("--/persistent/physics/numThreads=0")
             app = AppLauncher(headless=headless, enable_cameras=cameras, device=device,
                               kit_args=" ".join(kit_args)).app
         self.app = app
@@ -95,6 +100,10 @@ class EHSBenchEnv:
         self.home = home_action()
         self.targets = self.home.copy()
         self.gripper_applied = {arm: robot.GRIPPER_OPEN for arm in rig.ARMS}
+        if directory := os.environ.get("EHSBENCH_REALTIME"):
+            from .realtime import Realtime
+
+            self.realtime = Realtime(self, directory)
 
     # --- build ----------------------------------------------------------------------------------------------------
 
@@ -264,7 +273,7 @@ class EHSBenchEnv:
         self._pre_reset_state = None
         return self.state()
 
-    def _step_physics(self, action: np.ndarray):
+    def _step_physics(self, action: np.ndarray, *, control=False):
         import torch
 
         values = []
@@ -277,14 +286,19 @@ class EHSBenchEnv:
         env = self.env.unwrapped
         env.sim.set_setting("/physics/fabricUpdateTransformations", False)
         with torch.inference_mode():
-            return self.env.step(torch.tensor([values], dtype=torch.float32, device=env.device))
+            command = torch.tensor([values], dtype=torch.float32, device=env.device)
+            if self.realtime is not None:
+                if control:
+                    return self.realtime.control_step(command)
+                return self.realtime.step(self.env, command)
+            return self.env.step(command)
 
     def step(self, action) -> StepResult:
         """One control step toward the absolute joint targets ``action`` (ACTION, 14 values)."""
         action = np.asarray(action, float)
         assert action.shape == (ACTION_SIZE,), f"action must have {ACTION_SIZE} values, got {action.shape}"
         self.targets = action.copy()
-        _, _, terminated, truncated, _ = self._step_physics(action)
+        _, _, terminated, truncated, _ = self._step_physics(action, control=True)
         self.t += self.control_dt
         terminated = bool(_np(terminated).reshape(-1)[0])
         truncated = bool(_np(truncated).reshape(-1)[0])
@@ -293,7 +307,12 @@ class EHSBenchEnv:
             manager = self.env.unwrapped.termination_manager
             won = "success" in manager.active_terms and bool(_np(manager.get_term("success")).reshape(-1)[0])
         # Arena resets a finished episode inside step: report the state it ended in.
-        state = self._pre_reset_state if (terminated or truncated) and self._pre_reset_state else self.state()
+        if self.realtime is not None and self._pre_reset_state is not None and not (terminated or truncated):
+            # The success term just read the full state, before the control clock advanced.
+            state = self._pre_reset_state
+            state.t = self.t
+        else:
+            state = self._pre_reset_state if (terminated or truncated) and self._pre_reset_state else self.state()
         return StepResult(state, won, terminated, truncated)
 
     # --- state ----------------------------------------------------------------------------------------------------
@@ -311,6 +330,8 @@ class EHSBenchEnv:
         return {name: (float(forces[0][k]), float(forces[1][k])) for k, name in enumerate(("vessel", "cap"))}
 
     def _read_state(self) -> SceneState:
+        if self.realtime is not None:
+            return self.realtime.read(self)
         arms = {}
         for arm, art in self.arms.items():
             q = _np(art.data.joint_pos)[0, self.joint_ids[arm][:7]]
@@ -339,9 +360,14 @@ class EHSBenchEnv:
             images[name] = _np(camera.data.output["rgb"])[0, ..., :3]
         return images
 
-    def close(self) -> None:
+    def close(self, *, exit_code: int = 0) -> None:
+        if self.realtime is not None:
+            self.realtime.close()
         self.env.close()
-        self.app.close()
+        if exit_code:
+            self.app.close(exit_code=exit_code)
+        else:
+            self.app.close()
 
 
 def _prop(name: str) -> tuple[float, float]:

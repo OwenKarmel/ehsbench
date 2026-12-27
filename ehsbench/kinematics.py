@@ -33,6 +33,20 @@ def _floats(text: str | None, default) -> np.ndarray:
     return np.array([float(v) for v in text.split()]) if text else np.array(default, float)
 
 
+def _axis_angle(axis: np.ndarray, angle: float) -> np.ndarray:
+    """Rotation matrix about a unit ``axis`` (Rodrigues; scipy's Rotation is slow for single small rotations)."""
+    x, y, z = axis
+    c, s = np.cos(angle), np.sin(angle)
+    C = 1.0 - c
+    return np.array([[c + x * x * C, x * y * C - z * s, x * z * C + y * s],
+                     [y * x * C + z * s, c + y * y * C, y * z * C - x * s],
+                     [z * x * C - y * s, z * y * C + x * s, c + z * z * C]])
+
+
+def _cross(a, b) -> np.ndarray:
+    return np.array([a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]])
+
+
 def _rot_wxyz(q) -> np.ndarray:
     w, x, y, z = q
     return Rotation.from_quat([x, y, z, w]).as_matrix()
@@ -119,7 +133,7 @@ class ArmIK:
                 anchor = pos + rot @ link.joint_pos
                 axis = rot @ link.axis
                 angle = next(q)
-                turn = Rotation.from_rotvec(link.axis * angle).as_matrix()
+                turn = _axis_angle(link.axis, angle)
                 pos = anchor + rot @ turn @ (-link.joint_pos)
                 rot = rot @ turn
                 hinges.append((anchor, axis))
@@ -139,7 +153,7 @@ class ArmIK:
     def jacobian(self, qpos) -> np.ndarray:
         """6 x 6: the pinch site's linear (rows 0-2) and angular (rows 3-5) velocity per joint velocity."""
         _, hinges, (site, _) = self._frames(qpos)
-        return np.array([np.concatenate([np.cross(axis, site - anchor), axis]) for anchor, axis in hinges]).T
+        return np.array([np.concatenate([_cross(axis, site - anchor), axis]) for anchor, axis in hinges]).T
 
     def solve(self, target_pos, target_rot, start, iters: int = 300) -> tuple[np.ndarray, float, float]:
         """Joints reaching (target_pos, target_rot) from ``start``. Returns (q, position error m, angle error rad)."""
@@ -147,7 +161,7 @@ class ArmIK:
         target_pos = np.asarray(target_pos, float)
         for _ in range(iters):
             pos, rot = self.fk(qpos)
-            rot_error = 0.5 * sum(np.cross(rot[:, i], target_rot[:, i]) for i in range(3))
+            rot_error = 0.5 * sum(_cross(rot[:, i], target_rot[:, i]) for i in range(3))
             error = np.concatenate([target_pos - pos, rot_error])
             if np.linalg.norm(error) < 1e-6:
                 break
